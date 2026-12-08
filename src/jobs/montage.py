@@ -1,10 +1,11 @@
+import json
 import logging
 import uuid
 
 import psycopg
 
 from src.harness import agent as harness
-from src.movie import editor, notify, preparation, rhythm
+from src.movie import advance, editor, notify, preparation, rhythm, speech
 
 log = logging.getLogger("jobs.montage")
 
@@ -12,6 +13,36 @@ log = logging.getLogger("jobs.montage")
 def _manifest(conn: psycopg.Connection, ref: uuid.UUID) -> dict:
     row = conn.execute("select manifest from montages where id = %s", (ref,)).fetchone()
     return (row[0] if row else None) or {}
+
+
+def _journal(
+    conn: psycopg.Connection,
+    ref: uuid.UUID,
+    settings: dict,
+    resolved: dict,
+) -> None:
+    provided = settings.get("advanceSettings")
+    source = (
+        "template"
+        if settings.get("templateId") is not None and provided is not None
+        else "defaults"
+    )
+    conn.execute(
+        """
+        update montages
+        set journal = jsonb_set(
+                coalesce(journal, '{}'::jsonb), '{preparation}',
+                jsonb_build_object(
+                    'source', %s::text,
+                    'provided', %s::jsonb,
+                    'resolved', %s::jsonb
+                ),
+                true
+            )
+        where id = %s
+        """,
+        (source, json.dumps(provided), json.dumps(resolved), ref),
+    )
 
 
 def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int) -> None:
@@ -25,6 +56,9 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
         return
     manifest = manifest or {}
     settings = manifest.get("preparationConfig") or {}
+    advance_settings = advance.resolve(settings.get("advanceSettings"))
+    _journal(conn, ref, settings, advance_settings)
+    log.info("montage %s advance settings: %s", ref, advance_settings)
     level = preparation.level(settings)
     conn.execute("update montages set status = 'processing', error = null where id = %s", (ref,))
     log.info("montage %s level: %s", ref, level)
@@ -33,11 +67,14 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
         harness.run(conn, ref, level, job_id)
         manifest = _manifest(conn, ref)
 
-    commands = (manifest.get("editingParams") or {}).get("commands") or []
+    editing = manifest.get("editingParams") or {}
+    commands = editing.get("commands") or []
     if not commands:
         raise RuntimeError("montage has no editing plan")
-    if not (manifest.get("editingParams") or {}).get("rhythm"):
-        commands = rhythm.apply(conn, ref, commands)
+    if not editing.get("speech"):
+        commands = speech.apply(conn, ref, commands, advance_settings)
+    if not editing.get("rhythm"):
+        commands = rhythm.apply(conn, ref, commands, advance_settings)
 
     editor.render(conn, ref, commands)
 

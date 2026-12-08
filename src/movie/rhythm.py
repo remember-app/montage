@@ -14,7 +14,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from src.integrations import ffmpeg, storage
-from src.movie import editor
+from src.movie import editor, speech
 from src.movie.types import EditCommand, EditPlan, ShotCommand
 
 log = logging.getLogger("movie.rhythm")
@@ -73,29 +73,46 @@ def grid(plan: EditPlan, song_beats: dict[str, tuple[float, ...]]) -> list[float
     return sorted(moments)
 
 
-def fit(plan: EditPlan, moments: list[float], durations: dict[str, float | None]) -> EditPlan:
+def fit(
+    plan: EditPlan,
+    moments: list[float],
+    durations: dict[str, float | None],
+    words: dict[str, list[tuple[float, float]]] | None = None,
+    tolerance: float | None = None,
+    fps: int = editor.FPS,
+) -> EditPlan:
     shots = _shots(plan)
     if len(shots) < 2 or len(moments) < MIN_BEATS:
         return plan
     beat = _beat(moments)
     if beat is None:
         return plan
+    window = beat if tolerance is None else tolerance
+    words = words or {}
     fitted: list[ShotCommand] = []
     at = 0.0
     planned = 0.0
     for index, shot in enumerate(shots[:-1]):
         following = shots[index + 1]
-        seconds = _snapped(shot, following, moments, at, planned, beat, durations)
-        fitted.append(_cut(shot, seconds, durations))
+        seconds = _snapped(shot, following, moments, at, planned, window, durations, words)
+        fitted.append(_cut(shot, seconds, durations, fps))
         at += _seconds(fitted[-1]) - editor.overlap(fitted[-1])
         planned += _seconds(shot) - editor.overlap(shot)
     last = shots[-1]
-    seconds = max(_frames(_seconds(last) + planned - at), min(_seconds(last), MIN_SECONDS))
-    fitted.append(_cut(last, seconds, durations))
+    seconds = max(
+        _frames(_seconds(last) + planned - at, fps), min(_seconds(last), MIN_SECONDS)
+    )
+    if words and not _safe(last, seconds, words):
+        seconds = _seconds(last)
+    fitted.append(_cut(last, seconds, durations, fps))
     return _rebuild(plan, fitted)
 
 
-def apply(conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan) -> EditPlan:
+def apply(
+    conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan, settings: dict
+) -> EditPlan:
+    if not (settings.get("rhythm") or {}).get("beatSync", True):
+        return _store(conn, montage_id, plan, {"beats": 0, "cutsMoved": 0, "skipped": True})
     keys = _song_keys(conn, plan)
     if not keys:
         return _store(conn, montage_id, plan, {"beats": 0, "cutsMoved": 0})
@@ -108,7 +125,11 @@ def apply(conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan) -> Ed
             ffmpeg.refuse_playlists(path)
             song_beats[media_id] = beats(path)
     moments = grid(plan, song_beats)
-    fitted = fit(plan, moments, _durations(conn, plan))
+    protect = bool((settings.get("speech") or {}).get("protectPhrases"))
+    words = speech.words(conn, plan, settings) if protect else {}
+    tolerance = float((settings.get("rhythm") or {}).get("toleranceMs") or 0) / 1000
+    fps = int((settings.get("output") or {}).get("fps") or editor.FPS)
+    fitted = fit(plan, moments, _durations(conn, plan), words, tolerance, fps)
     shots, changed = _shots(plan), _shots(fitted)
     moved = sum(
         1
@@ -143,8 +164,9 @@ def _snapped(
     moments: list[float],
     at: float,
     planned: float,
-    beat: float,
+    window: float,
     durations: dict[str, float | None],
+    words: dict[str, list[tuple[float, float]]],
 ) -> float:
     if _live(shot) or _live(following):
         return _seconds(shot)
@@ -154,20 +176,29 @@ def _snapped(
     if most < least:
         return _seconds(shot)
     wanted = planned + _seconds(shot) - half
-    low = max(at + least - half, wanted - beat)
-    high = min(at + most - half, wanted + beat)
+    low = max(at + least - half, wanted - window)
+    high = min(at + most - half, wanted + window)
     inside = moments[bisect.bisect_left(moments, low) : bisect.bisect_right(moments, high)]
+    if words:
+        inside = [
+            moment for moment in inside if _safe(shot, moment - at + half, words)
+        ]
     if not inside:
         return _seconds(shot)
     return min(inside, key=lambda moment: abs(moment - wanted)) - at + half
 
 
-def _cut(shot: ShotCommand, seconds: float, durations: dict[str, float | None]) -> ShotCommand:
-    seconds = _frames(seconds)
+def _cut(
+    shot: ShotCommand,
+    seconds: float,
+    durations: dict[str, float | None],
+    fps: int,
+) -> ShotCommand:
+    seconds = _frames(seconds, fps)
     room = _source_room(shot, durations)
     if room != math.inf:
-        seconds = min(seconds, _frames(room))
-    return {**shot, "seconds": round(max(seconds, 1 / editor.FPS), 3)}
+        seconds = min(seconds, _frames(room, fps))
+    return {**shot, "seconds": round(max(seconds, 1 / fps), 3)}
 
 
 def _ceiling(shot: ShotCommand) -> float:
@@ -185,6 +216,19 @@ def _source_room(shot: ShotCommand, durations: dict[str, float | None]) -> float
 
 def _live(shot: ShotCommand) -> bool:
     return float(shot.get("liveLevel") or 0) >= LIVE_HOLD
+
+
+def _safe(
+    shot: ShotCommand, seconds: float, words: dict[str, list[tuple[float, float]]]
+) -> bool:
+    if shot.get("kind") == "photo" or float(shot.get("liveLevel") or 0) <= 0:
+        return True
+    spans = words.get(str(shot.get("itemId")), ())
+    if not spans:
+        return True
+    start = float(shot.get("sourceStartSeconds") or 0)
+    end = start + seconds
+    return not any(left < end < right for left, right in spans)
 
 
 def _rebuild(plan: EditPlan, fitted: list[ShotCommand]) -> EditPlan:
@@ -207,8 +251,8 @@ def _seconds(shot: ShotCommand) -> float:
     return float(shot.get("seconds") or 0)
 
 
-def _frames(seconds: float) -> float:
-    return round(seconds * editor.FPS) / editor.FPS
+def _frames(seconds: float, fps: int) -> float:
+    return round(seconds * fps) / fps
 
 
 def _beat(moments: list[float]) -> float | None:
@@ -249,7 +293,8 @@ def _store(
         update montages
         set manifest = jsonb_set(
                 manifest, '{editingParams}',
-                jsonb_build_object('commands', %s::jsonb, 'rhythm', %s::jsonb)
+                coalesce(manifest->'editingParams', '{}'::jsonb)
+                  || jsonb_build_object('commands', %s::jsonb, 'rhythm', %s::jsonb)
             )
         where id = %s
         """,
@@ -274,6 +319,7 @@ if __name__ == "__main__":
             "liveLevel": 0.0,
             "framing": None,
             "motion": "none",
+            "transition": "cut",
             "transitionSeconds": 0.0,
             "role": "action",
         }
@@ -301,4 +347,10 @@ if __name__ == "__main__":
         "fadeOutSeconds": 0.0,
     }
     assert grid([cue], {"s": (8.0, 8.5, 9.0, 9.5, 10.0)}) == [3.0, 3.5, 4.0, 4.5]
+
+    worded = {**shot("a", 2.0), "kind": "video", "liveLevel": 1.0}
+    assert not _safe(worded, 2.3, {"a": [(2.0, 2.5)]})
+    assert _safe(worded, 2.0, {"a": [(2.0, 2.5)]})
+    assert _safe(worded, 2.5, {"a": [(2.0, 2.5)]})
+    assert _safe({**worded, "liveLevel": 0.0}, 2.3, {"a": [(2.0, 2.5)]})
     print("ok")

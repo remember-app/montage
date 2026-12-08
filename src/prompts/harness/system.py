@@ -26,7 +26,8 @@ Tools:
 A shot command is:
 {"type": "shot", "itemId": "...", "mediaId": "...", "kind": "photo | video | audio",
  "sourceStartSeconds": 0, "seconds": 2.5, "liveLevel": 0, "framing": null,
- "motion": "none | zoom_in | zoom_out", "transitionSeconds": 0.5, "role": "action"}
+ "motion": "none | zoom_in | zoom_out", "transition": "cut | dissolve | dip_black | flash",
+ "transitionSeconds": 0.5, "role": "action"}
 
 A music command is:
 {"type": "music", "songId": "...", "mediaId": "...", "sourceStartSeconds": 0, "seconds": 6,
@@ -45,7 +46,10 @@ Rules:
   way.
 - framing is null for the whole frame, or {x, y, w, h} as fractions of the frame. Use the place,
   the orientation and the subject position to keep what matters inside the frame.
-- transitionSeconds is the overlap with the next shot; 0 means a cut.
+- transition is the kind of join with the next shot: cut, dissolve, dip_black or flash.
+  transitionSeconds is its overlap; a cut has 0. Use only the kinds in the technical limits.
+- Shot seconds must stay within the technical limits. A transition cannot be longer than either
+  shot it joins. Duplicate groups and repeats are limited there too.
 - role is a short word for what the shot does in the movie: establishing, portrait, action,
   reaction, detail, transition, closing, or your own. Every shot needs one.
 - Build a sequence, not a list: let the time, the place and what happens carry it, alternate action
@@ -56,6 +60,8 @@ Rules:
 - Music is any number of cues. Each cue takes a segment from any song in the report; atSeconds is
   its place on the movie timeline. gain is 0..2, 1 is the recorded level. Cues may overlap. Use
   the sections in the music index to place starts and fades.
+- When the technical limits say musicSections, every cue starts and ends on a section boundary
+  from the music index.
 - Every required item must appear. Use only items from the report.
 - The total movie should be close to targetSeconds. The plan is the whole movie.
 - Leave turns to write and fix the plan. Call plan_update as soon as you have a complete plan;

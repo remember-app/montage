@@ -6,6 +6,7 @@ import uuid
 
 import psycopg
 
+from src.movie import advance
 from src.movie.types import MontageLevel
 
 log = logging.getLogger("movie.preparation")
@@ -68,6 +69,7 @@ class Order:
     event: dict
     shots: list[ShotRow]
     music: list[SongRow]
+    advance_settings: dict = dataclasses.field(default_factory=lambda: advance.resolve(None))
 
 
 def _settings(conn: psycopg.Connection, montage_id: uuid.UUID) -> dict:
@@ -242,4 +244,10 @@ def load(conn: psycopg.Connection, montage_id: uuid.UUID) -> Order:
     shots = _shots(conn, settings)
     music = _music(conn, settings)
     _coverage(shots, music)
-    return Order(settings, _event(conn, montage_id), shots, music)
+    return Order(
+        settings,
+        _event(conn, montage_id),
+        shots,
+        music,
+        advance.resolve(settings.get("advanceSettings")),
+    )

@@ -27,7 +27,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         conn,
         operation="text",
         instruction=system.SYSTEM,
-        prompt=session.render(built.data, policy, built.labels),
+        prompt=session.render(built.data, policy, built.labels, built.order.advance_settings),
         blobs=(built.contact,) if built.contact else (),
         tools=tools,
         session_id=None,

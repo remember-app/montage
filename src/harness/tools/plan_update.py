@@ -96,6 +96,7 @@ if __name__ == "__main__":
             "liveLevel": 0.0,
             "framing": None,
             "motion": "none",
+            "transition": "cut",
             "transitionSeconds": 0.0,
             "role": "action",
         }

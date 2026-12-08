@@ -1,7 +1,6 @@
 """Компактный контекст для агента: индекс кадров, музыка и контактный лист."""
 
 import dataclasses
-import datetime
 import io
 import logging
 import math
@@ -21,8 +20,6 @@ from src.movie import preparation
 
 log = logging.getLogger("harness.context")
 
-DUPLICATE_BITS = 10
-DUPLICATE_SECONDS = 30.0
 SUMMARY_LIMIT = 240
 SECTION_LIMIT = 20
 TILE = 240
@@ -70,7 +67,9 @@ def build(conn: psycopg.Connection, montage_id: uuid.UUID, policy: LevelPolicy) 
 
 def _data(order: preparation.Order, policy: LevelPolicy) -> dict:
     required = {str(one) for one in order.settings.get("requiredItemIds") or []}
-    groups = _duplicate_groups(order.shots)
+    groups = perceptual.groups(
+        [(shot.item_id, shot.perceptual_hash, shot.captured_at) for shot in order.shots]
+    )
     return {
         "movie": {
             "event": order.event,
@@ -161,63 +160,6 @@ def _text(value, limit: int) -> str | None:
         return None
     text = "".join(character for character in value if character >= " ").strip()
     return text[:limit] or None
-
-
-def _duplicate_groups(shots: list[preparation.ShotRow]) -> dict[str, str]:
-    parent = list(range(len(shots)))
-
-    def find(index: int) -> int:
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = parent[index]
-        return index
-
-    def union(first: int, second: int) -> None:
-        left, right = find(first), find(second)
-        if left != right:
-            parent[right] = left
-
-    for first in range(len(shots)):
-        for second in range(first + 1, len(shots)):
-            if _similar(shots[first], shots[second]):
-                union(first, second)
-
-    groups: dict[int, list[int]] = {}
-    for index in range(len(shots)):
-        groups.setdefault(find(index), []).append(index)
-
-    result: dict[str, str] = {}
-    number = 0
-    for members in groups.values():
-        if len(members) < 2:
-            continue
-        number += 1
-        label = f"g{number}"
-        for index in members:
-            result[shots[index].item_id] = label
-    return result
-
-
-def _similar(first: preparation.ShotRow, second: preparation.ShotRow) -> bool:
-    if not first.perceptual_hash or not second.perceptual_hash:
-        return False
-    if perceptual.distance(first.perceptual_hash, second.perceptual_hash) > DUPLICATE_BITS:
-        return False
-    if first.captured_at and second.captured_at:
-        left, right = _time(first.captured_at), _time(second.captured_at)
-        if left and right:
-            try:
-                return abs((left - right).total_seconds()) <= DUPLICATE_SECONDS
-            except TypeError:
-                return True
-    return True
-
-
-def _time(value: str) -> datetime.datetime | None:
-    try:
-        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
 
 
 def _contact_sheet(order: preparation.Order, policy: LevelPolicy) -> tuple[Blob | None, list[dict]]:
@@ -317,7 +259,9 @@ if __name__ == "__main__":
         shot("b", "0000000000000001", True),
         shot("c", "ffffffffffffffff"),
     ]
-    groups = _duplicate_groups(shots)
+    groups = perceptual.groups(
+        [(shot.item_id, shot.perceptual_hash, shot.captured_at) for shot in shots]
+    )
     assert groups == {"a": "g1", "b": "g1"}, groups
     data = _data(
         preparation.Order(
