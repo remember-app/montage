@@ -456,14 +456,25 @@ def _sound_analysis(
     workdir: pathlib.Path,
     instruction: str,
 ) -> tuple[str | None, dict | None, list[dict] | None, list[dict] | None]:
-    answer = ai_sessions.as_json(
-        conn,
-        operation="video",
-        job_id=job_id,
-        instruction=instruction,
-        prompt=SOUND_PROMPT,
-        blobs=(_audio_blob(source, workdir, speech=True),),
-    )
+    try:
+        answer = ai_sessions.as_json(
+            conn,
+            operation="video",
+            job_id=job_id,
+            instruction=instruction,
+            prompt=SOUND_PROMPT,
+            blobs=(_audio_blob(source, workdir, speech=True),),
+        )
+    except ai.AnswerError as exc:
+        if "answered with list, not an object" not in str(exc):
+            raise
+        # ponytail: a list-shaped sound answer is dropped; teach the model the schema
+        # if it keeps happening.
+        log.warning(
+            "media %s: the sound analysis answered with a list; keeping the video without it",
+            media_id,
+        )
+        return None, None, None, None
     return (
         _text(answer.get("description")),
         _tags(answer.get("tags")),
