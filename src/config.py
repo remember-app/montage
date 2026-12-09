@@ -69,33 +69,20 @@ def worker_token() -> str | None:
     return env("INTERNAL_WORKER_TOKEN")
 
 
-def ai_provider() -> str:
-    return env("AI_PROVIDER") or "gemini"
+def openrouter_api_key() -> str:
+    return required("OPENROUTER_API_KEY")
 
 
-def ai_endpoint() -> str:
-    return env("AI_ENDPOINT") or "https://generativelanguage.googleapis.com/v1beta/interactions"
+def openrouter_model() -> str:
+    return env("OPENROUTER_MODEL") or "qwen/qwen3.8-omni-flash"
 
 
-def gemini_api_key() -> str:
-    return required("GEMINI_API_KEY")
-
-
-def gemini_model() -> str:
-    return env("GEMINI_MODEL") or "gemini-3.8-flash"
+def openrouter_endpoint() -> str:
+    return env("OPENROUTER_ENDPOINT") or "https://openrouter.ai/api/v1/chat/completions"
 
 
 def ai_timeout_seconds() -> int:
     return positive("AI_TIMEOUT_SECONDS", 180)
-
-
-def ai_background() -> bool:
-    value = env("AI_BACKGROUND")
-    return value is None or value.lower() not in ("0", "false", "no")
-
-
-def ai_background_seconds() -> int:
-    return positive("AI_BACKGROUND_SECONDS", 900)
 
 
 def ai_stream() -> bool:
