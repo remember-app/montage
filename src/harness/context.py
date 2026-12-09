@@ -65,6 +65,17 @@ def build(conn: psycopg.Connection, montage_id: uuid.UUID, policy: LevelPolicy) 
     return Context(order, data, contact, labels)
 
 
+def _direction(settings: dict) -> str | None:
+    parts = [settings.get("prompt")]
+    parts.extend(
+        preference.get("prompt")
+        for preference in settings.get("preferences") or []
+        if isinstance(preference, dict)
+    )
+    text = "\n".join(part.strip() for part in parts if isinstance(part, str) and part.strip())
+    return text or None
+
+
 def _data(order: preparation.Order, policy: LevelPolicy) -> dict:
     required = {str(one) for one in order.settings.get("requiredItemIds") or []}
     groups = perceptual.groups(
@@ -76,7 +87,7 @@ def _data(order: preparation.Order, policy: LevelPolicy) -> dict:
             "span": _span(order.shots),
             "targetSeconds": int(order.settings.get("targetSeconds") or 0),
             "dimensions": order.settings.get("dimensions") or {},
-            "direction": order.settings.get("prompt"),
+            "direction": _direction(order.settings),
             "requiredItemIds": sorted(required),
             "level": order.settings.get("level") or policy.name,
         },
@@ -288,4 +299,10 @@ if __name__ == "__main__":
 
     tile = _tile(Image.new("RGB", (100, 100), (255, 0, 0)), 1)
     assert tile.size == (TILE, TILE)
+    assert _direction({"prompt": None, "preferences": []}) is None
+    assert _direction({"prompt": "free"}) == "free"
+    assert (
+        _direction({"prompt": "free", "preferences": [{"prompt": "chosen"}, {"prompt": " "}]})
+        == "free\nchosen"
+    )
     print("ok")

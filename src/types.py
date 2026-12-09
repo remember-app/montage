@@ -22,3 +22,4 @@ class MontageConfig:
     music_ids: tuple[str, ...] | None
     width: int
     height: int
+    preferences: tuple[str, ...] = ()
