@@ -65,6 +65,17 @@ def has_audio(path: pathlib.Path) -> bool:
     return any(stream.get("codec_type") == "audio" for stream in probe(path).get("streams", []))
 
 
+def is_hdr(path: pathlib.Path) -> bool:
+    for stream in probe(path).get("streams", []):
+        if stream.get("codec_type") != "video":
+            continue
+        if stream.get("color_transfer") in ("smpte2084", "arib-std-b67"):
+            return True
+        if stream.get("color_primaries") == "bt2020":
+            return True
+    return False
+
+
 def refuse_playlists(path: pathlib.Path) -> None:
     with path.open("rb") as file:
         head = file.read(64).lstrip()

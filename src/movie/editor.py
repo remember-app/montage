@@ -28,6 +28,11 @@ ZOOM_SMOOTH = 4
 CONCAT_GROUP = 4
 
 EDGE_FADE = 0.05
+SDR = (
+    "zscale=t=linear:npl=100,format=gbrpf32le,"
+    "zscale=p=bt709,tonemap=hable:desat=0,"
+    "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+)
 SECTION_TOLERANCE = 1.0
 XFADE = {"dissolve": "fade", "dip_black": "fadeblack", "flash": "fadewhite"}
 DUCK_THRESHOLD = 0.05  # ponytail: one calibration knob; tune it on real event audio
@@ -459,6 +464,7 @@ def _video_graph(
     height: int,
     settings: dict,
     seconds: float,
+    hdr: bool = False,
 ) -> str:
     full_width, full_height = ffmpeg.dimensions(source) or (width, height)
     source_width, source_height = _framed_size(shot, full_width, full_height)
@@ -468,6 +474,7 @@ def _video_graph(
     crop = _crop(shot)
     motion = _motion(shot, settings)
     fps = _output(settings)["fps"]
+    pre = f"{SDR}," if hdr else ""
     if fit == "cover":
         cover_width, cover_height = _fit_size(
             source_width, source_height, width, height, "cover"
@@ -477,7 +484,7 @@ def _video_graph(
         if motion != "none":
             chain += _zoom(motion, seconds, settings, width, height)
         chain += ["setsar=1", f"fps={fps}"]
-        return f"[0:v]{','.join(chain)}[v]"
+        return f"[0:v]{pre}{','.join(chain)}[v]"
 
     fit_width, fit_height = _fit_size(
         source_width, source_height, width, height, "contain"
@@ -497,7 +504,7 @@ def _video_graph(
         back = [f"scale={cover_width}:{cover_height}", f"crop={width}:{height}"]
         back += [f"gblur=sigma={blur:.2f}", "setsar=1"]
         return (
-            f"[0:v]split=2[bg][fg];"
+            f"[0:v]{pre}split=2[bg][fg];"
             f"[bg]{','.join(back)}[back];"
             f"[fg]{','.join(front)}[front];"
             f"[back][front]overlay=(W-w)/2:(H-h)/2,fps={fps}[v]"
@@ -506,7 +513,7 @@ def _video_graph(
     fill = "black" if background == "black" else _color(str(frame.get("color") or "#000000"))
     front.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={fill}")
     front.append(f"fps={fps}")
-    return f"[0:v]{','.join(front)}[v]"
+    return f"[0:v]{pre}{','.join(front)}[v]"
 
 
 def _clip(
@@ -532,6 +539,7 @@ def _clip(
     key = (item.preview_key or item.key) if shot.get("kind") == "photo" else item.key
     storage.download(key, source)
     ffmpeg.refuse_playlists(source)
+    hdr = shot.get("kind") == "video" and ffmpeg.is_hdr(source)
 
     if shot.get("kind") == "photo":
         picture = source
@@ -564,7 +572,7 @@ def _clip(
     args = [
         *inputs,
         "-filter_complex",
-        _video_graph(shot, picture, width, height, settings, seconds),
+        _video_graph(shot, picture, width, height, settings, seconds, hdr),
         "-map",
         "[v]",
         "-map",
@@ -572,6 +580,17 @@ def _clip(
     ]
     if audio_filter:
         args += ["-af", audio_filter]
+    if hdr:
+        args += [
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+        ]
     args += [
         "-t",
         _f(seconds),
@@ -1237,4 +1256,37 @@ if __name__ == "__main__":
             assert not _near_section(1.5, [0.0, 4.0])
         finally:
             storage.download = original
+
+        hdr = work / "hdr.mp4"
+        ffmpeg.run(
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=64x64:d=1:r=30",
+            "-vf",
+            "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-c:v",
+            "libx264",
+            str(hdr),
+        )
+        assert ffmpeg.is_hdr(hdr)
+        hdr_shot: ShotCommand = {
+            "type": "shot",
+            "itemId": "i",
+            "mediaId": "m",
+            "kind": "video",
+            "sourceStartSeconds": 0.0,
+            "seconds": 1.0,
+            "liveLevel": 0,
+            "framing": None,
+            "motion": "none",
+            "transition": "cut",
+            "transitionSeconds": 0,
+            "role": "action",
+        }
+        graph = _video_graph(hdr_shot, hdr, 64, 64, advance.resolve(None), 1.0, True)
+        assert graph.startswith("[0:v]") and SDR in graph
+        assert SDR not in _video_graph(hdr_shot, hdr, 64, 64, advance.resolve(None), 1.0, False)
     print("ok")
