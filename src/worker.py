@@ -8,6 +8,7 @@ import time
 import psycopg
 
 from src import config
+from src.integrations import charges
 from src.integrations.db import connect
 from src.jobs import analysis, derive, montage
 from src.schedules import SCHEDULES
@@ -91,6 +92,10 @@ def failed(conn: psycopg.Connection, job_id: int, kind: str, ref, attempts: int,
         "" if status == "queued" else " — giving up",
     )
     if status == "failed":
+        try:
+            charges.cancel(conn, job_id)
+        except Exception:
+            log.exception("job %s: could not cancel the charge", job_id)
         give_up(conn, kind, ref)
 
 
@@ -165,6 +170,10 @@ def reap(conn: psycopg.Connection) -> int:
             "" if status == "queued" else " — giving up",
         )
         if status == "failed":
+            try:
+                charges.cancel(conn, job_id)
+            except Exception:
+                log.exception("job %s: could not cancel the charge", job_id)
             give_up(conn, kind, ref)
     return len(reaped)
 

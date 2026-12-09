@@ -5,6 +5,7 @@ import uuid
 import psycopg
 
 from src.harness import agent as harness
+from src.integrations import charges
 from src.movie import advance, editor, notify, preparation, rhythm, speech
 
 log = logging.getLogger("jobs.montage")
@@ -15,12 +16,7 @@ def _manifest(conn: psycopg.Connection, ref: uuid.UUID) -> dict:
     return (row[0] if row else None) or {}
 
 
-def _journal(
-    conn: psycopg.Connection,
-    ref: uuid.UUID,
-    settings: dict,
-    resolved: dict,
-) -> None:
+def _journal(conn: psycopg.Connection, ref: uuid.UUID, settings: dict, resolved: dict) -> None:
     provided = settings.get("advanceSettings")
     source = (
         "template"
@@ -52,6 +48,7 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
         return
     status, manifest = row
     if status == "done":
+        charges.settle(conn, job_id)
         log.info("montage %s is ready already, nothing to assemble", ref)
         return
     manifest = manifest or {}
@@ -77,6 +74,7 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
         commands = rhythm.apply(conn, ref, commands, advance_settings)
 
     editor.render(conn, ref, commands)
+    charges.settle(conn, job_id)
 
 
 def give_up(conn: psycopg.Connection, ref: uuid.UUID) -> None:
