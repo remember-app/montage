@@ -53,8 +53,7 @@ Rules:
 - liveLevel is 0..1: 0 mutes the live sound of the shot, 1 keeps it. Photos are always 0. Raise it
   where laughter, applause or speech is the point; lower it where the live sound only gets in the
   way.
-- framing is null for the whole frame, or {x, y, w, h} as fractions of the frame. Use the place,
-  the orientation and the subject position to keep what matters inside the frame.
+- framing stays null for now: cropping is disabled. Send the whole frame.
 - transition is the kind of join with the next shot: cut, dissolve, dip_black or flash.
   transitionSeconds is its overlap; a cut has 0. Use only the kinds in the technical limits.
 - Shot seconds must stay within the technical limits: photoSeconds for stills, videoSeconds for

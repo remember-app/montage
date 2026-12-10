@@ -490,13 +490,18 @@ def _video_graph(
     hdr: bool = False,
 ) -> str:
     full_width, full_height = ffmpeg.dimensions(source) or (width, height)
-    source_width, source_height = _framed_size(shot, full_width, full_height)
+    # framing is disabled for now; uncomment this line and the crop line below
+    # together to bring cropping back.
+    # source_width, source_height = _framed_size(shot, full_width, full_height)
+    source_width, source_height = full_width, full_height
     frame = settings.get("frame") or {}
     # "cover" (fill and crop) is disabled for now; uncomment the branch and the
     # fit line to bring it back.
     # fit = frame.get("fit") or "contain"
     background = frame.get("background") or "black"
-    crop = _crop(shot)
+    # framing is disabled for now.
+    # crop = _crop(shot)
+    crop = None
     motion = _motion(shot, settings)
     fps = _output(settings)["fps"]
     pre = f"{SDR}," if hdr else ""
@@ -514,7 +519,9 @@ def _video_graph(
     fit_width, fit_height = _fit_size(
         source_width, source_height, width, height, "contain"
     )
-    front = [crop] if crop else []
+    front: list[str] = []
+    if crop:
+        front.append(crop)
     front.append(f"scale={fit_width}:{fit_height}")
     if motion != "none":
         front += _zoom(motion, seconds, settings, fit_width, fit_height)
@@ -1247,6 +1254,18 @@ if __name__ == "__main__":
     )
     assert "longer than 8.00 seconds" in checked([sample_shot(video, 0, 9)])
     assert "shorter than 1.00 seconds" in checked([sample_shot(video, 0, 0.5)])
+
+    original_dimensions = ffmpeg.dimensions
+    ffmpeg.dimensions = lambda _path: (1280, 720)
+    try:
+        framed = {
+            **sample_shot(video, 0, 3),
+            "framing": {"x": 0.3, "y": 0, "w": 0.316, "h": 1},
+        }
+        graph = _video_graph(framed, pathlib.Path("source"), 1080, 1920, settings, 3.0)
+        assert "crop=iw*0.316" not in graph, graph
+    finally:
+        ffmpeg.dimensions = original_dimensions
 
     with tempfile.TemporaryDirectory() as directory:
         work = pathlib.Path(directory)
