@@ -46,6 +46,9 @@ Rules:
   part of the file. Cut at a boundary between the moments described in its frames and keep each
   piece inside the file, never through the middle of an action or a phrase. Pieces may run in any
   order.
+- Each described frame is a stretch of time, not one instant. Do not start every piece at the
+  beginning of a described stretch: pick a moment inside it, and spread pieces from one video
+  across the whole file, including its later parts.
 - Audio shots are shown with their cover image; their own sound is the live sound.
 - liveLevel is 0..1: 0 mutes the live sound of the shot, 1 keeps it. Photos are always 0. Raise it
   where laughter, applause or speech is the point; lower it where the live sound only gets in the

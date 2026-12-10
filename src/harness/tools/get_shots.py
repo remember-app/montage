@@ -5,7 +5,7 @@ from src.integrations.ai import ToolCall, ToolResult
 
 DESCRIPTION_LIMIT = 240
 MOMENT_LIMIT = 100
-MOMENTS = 4
+MOMENTS = 12
 SOUNDS = 2
 TAGS = 12
 TAG_LIMIT = 80
