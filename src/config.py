@@ -53,6 +53,10 @@ def sweep_interval_seconds() -> int:
     return positive("SWEEP_INTERVAL_SECONDS", 3600)
 
 
+def worker_concurrency() -> int:
+    return positive("WORKER_CONCURRENCY", 3)
+
+
 def upload_stale_seconds() -> int:
     return positive("UPLOAD_STALE_SECONDS", 24 * 3600)
 

@@ -19,6 +19,7 @@ IDLE_POLL_SECONDS = 30
 HEARTBEAT_SECONDS = 30
 STALE_SECONDS = 300
 GRACE_SECONDS = 20
+MAINTENANCE_SECONDS = 5
 
 HANDLERS = {"media_derive": derive.run, "media_analysis": analysis.run, "montage": montage.run}
 
@@ -185,7 +186,7 @@ def wait_for_job(conn: psycopg.Connection) -> None:
 class Shutdown:
     def __init__(self) -> None:
         self.asked = False
-        self.waiting = False
+        self.done = threading.Event()
 
     def __enter__(self):
         self.before = (
@@ -200,28 +201,44 @@ class Shutdown:
         signal.signal(signal.SIGALRM, self.before[1])
 
     def terminate(self, signum, frame):
-        if self.waiting:
-            raise KeyboardInterrupt
-        if not self.asked:
-            self.asked = True
-            log.info("SIGTERM: taking no new job, the one in hand gets %ss", GRACE_SECONDS)
-            signal.setitimer(signal.ITIMER_REAL, GRACE_SECONDS)
+        if self.asked:
+            return
+        self.asked = True
+        self.done.set()
+        log.info("SIGTERM: taking no new job, the ones in hand get %ss", GRACE_SECONDS)
+        signal.setitimer(signal.ITIMER_REAL, GRACE_SECONDS)
 
 
 def interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-def run() -> None:
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+def work(shutdown: Shutdown) -> None:
     conn = connect()
-    conn.execute("listen jobs")
-    log.info("waiting for jobs: %s", ", ".join(HANDLERS))
-    next_sweep = 0.0
-    with Shutdown() as shutdown:
+    try:
+        conn.execute("listen jobs")
+        while not shutdown.asked:
+            if run_once(conn):
+                continue
+            if shutdown.asked:
+                break
+            wait_for_job(conn)
+    finally:
+        conn.close()
+
+
+def wake_workers() -> None:
+    conn = connect()
+    try:
+        conn.execute("notify jobs")
+    finally:
+        conn.close()
+
+
+def maintain(shutdown: Shutdown) -> None:
+    conn = connect()
+    try:
+        next_sweep = 0.0
         while not shutdown.asked:
             if time.monotonic() >= next_sweep:
                 next_sweep = time.monotonic() + config.sweep_interval_seconds()
@@ -231,7 +248,34 @@ def run() -> None:
                     except Exception:
                         log.exception("%s failed", schedule.__name__)
             reap(conn)
-            if not shutdown.asked and not run_once(conn):
-                shutdown.waiting = True
-                wait_for_job(conn)
-                shutdown.waiting = False
+            shutdown.done.wait(timeout=MAINTENANCE_SECONDS)
+    finally:
+        conn.close()
+
+
+def run() -> None:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    concurrency = config.worker_concurrency()
+    log.info("waiting for jobs: %s, concurrency %s", ", ".join(HANDLERS), concurrency)
+    with Shutdown() as shutdown:
+        workers = [
+            threading.Thread(
+                target=work,
+                args=(shutdown,),
+                name=f"worker-{index + 1}",
+                daemon=True,
+            )
+            for index in range(concurrency)
+        ]
+        for worker in workers:
+            worker.start()
+        maintain(shutdown)
+        wake_workers()
+        try:
+            for worker in workers:
+                worker.join()
+        except KeyboardInterrupt:
+            log.warning("grace period is over, in-flight jobs will be reaped")
