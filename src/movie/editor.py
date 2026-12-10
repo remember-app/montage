@@ -492,22 +492,24 @@ def _video_graph(
     full_width, full_height = ffmpeg.dimensions(source) or (width, height)
     source_width, source_height = _framed_size(shot, full_width, full_height)
     frame = settings.get("frame") or {}
-    fit = frame.get("fit") or "contain"
+    # "cover" (fill and crop) is disabled for now; uncomment the branch and the
+    # fit line to bring it back.
+    # fit = frame.get("fit") or "contain"
     background = frame.get("background") or "black"
     crop = _crop(shot)
     motion = _motion(shot, settings)
     fps = _output(settings)["fps"]
     pre = f"{SDR}," if hdr else ""
-    if fit == "cover":
-        cover_width, cover_height = _fit_size(
-            source_width, source_height, width, height, "cover"
-        )
-        chain = [crop] if crop else []
-        chain += [f"scale={cover_width}:{cover_height}", f"crop={width}:{height}"]
-        if motion != "none":
-            chain += _zoom(motion, seconds, settings, width, height)
-        chain += ["setsar=1", f"fps={fps}"]
-        return f"[0:v]{pre}{','.join(chain)}[v]"
+    # if fit == "cover":
+    #     cover_width, cover_height = _fit_size(
+    #         source_width, source_height, width, height, "cover"
+    #     )
+    #     chain = [crop] if crop else []
+    #     chain += [f"scale={cover_width}:{cover_height}", f"crop={width}:{height}"]
+    #     if motion != "none":
+    #         chain += _zoom(motion, seconds, settings, width, height)
+    #     chain += ["setsar=1", f"fps={fps}"]
+    #     return f"[0:v]{pre}{','.join(chain)}[v]"
 
     fit_width, fit_height = _fit_size(
         source_width, source_height, width, height, "contain"
