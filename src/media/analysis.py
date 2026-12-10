@@ -447,6 +447,14 @@ def _video_high(*_args, **_kwargs) -> dict:
     raise RuntimeError("high video analysis is not implemented yet")
 
 
+def _audio_refused(exc: BaseException) -> bool:
+    """The provider's own audio moderation, not a broken request."""
+    text = str(exc)
+    return "data_inspection_failed" in text or (
+        "Input audio data may contain inappropriate content" in text
+    )
+
+
 def _sound_analysis(
     conn: psycopg.Connection,
     job_id: int,
@@ -473,6 +481,15 @@ def _sound_analysis(
         log.warning(
             "media %s: the sound analysis answered with a list; keeping the video without it",
             media_id,
+        )
+        return None, None, None, None
+    except RuntimeError as exc:
+        if not _audio_refused(exc):
+            raise
+        log.warning(
+            "media %s: the provider refused the sound track; keeping the video without it: %s",
+            media_id,
+            str(exc)[:300],
         )
         return None, None, None, None
     return (
@@ -712,3 +729,12 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
             analysis = _music_analysis(conn, job_id, ref, source, duration, workdir, grading)
             landed = _store_song(conn, ref, analysis)
             log.info("media %s analyzed for %s song(s)", ref, landed)
+
+
+if __name__ == "__main__":
+    refused = RuntimeError(
+        'model request failed: 400 {"error":{"code":"data_inspection_failed"}}'
+    )
+    assert _audio_refused(refused)
+    assert not _audio_refused(RuntimeError("model request failed: 500 boom"))
+    print("ok")
