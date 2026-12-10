@@ -61,17 +61,15 @@ def apply(
 
     spans = words(conn, plan, settings)
     durations = _durations(conn, plan)
-    cuts = settings.get("cuts") or {}
     padding = float(speech.get("paddingMs") or 0) / 1000
     stretch = float(speech.get("maxStretchMs") or 0) / 1000
-    minimum = float(cuts.get("minDurationMs") or 0) / 1000
-    maximum = float(cuts.get("maxDurationMs") or 0) / 1000
 
     shots = [command for command in plan if command.get("type") == "shot"]
     moved = 0
     adjusted: list[ShotCommand] = []
     for shot in shots:
         if protect:
+            minimum, maximum = editor.cut_bounds(settings, str(shot.get("kind")))
             shot, changed = _protect(
                 shot,
                 spans.get(str(shot.get("itemId")), []),

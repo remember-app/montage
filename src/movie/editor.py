@@ -117,6 +117,17 @@ def overlap(shot: ShotCommand) -> float:
     return float(shot.get("transitionSeconds") or 0)
 
 
+def cut_bounds(settings: dict, kind: str) -> tuple[float, float]:
+    """Shortest and longest piece for a photo or a continuous file."""
+    photo = kind == "photo"
+    block = (settings.get("cuts") or {}).get("photos" if photo else "videos") or {}
+    minimum, maximum = (1500, 6000) if photo else (1000, 10000)
+    return (
+        float(block.get("minDurationMs", minimum)) / 1000,
+        float(block.get("maxDurationMs", maximum)) / 1000,
+    )
+
+
 def transition_of(shot: ShotCommand) -> str:
     return shot.get("transition") or "cut"
 
@@ -248,8 +259,6 @@ def _validate(
         issues.append("the plan has no shots")
     included = set(montage.settings.get("includeItemIds") or [])
     cuts = settings.get("cuts") or {}
-    minimum = float(cuts.get("minDurationMs", 1500)) / 1000
-    maximum = float(cuts.get("maxDurationMs", 6000)) / 1000
     allowed = set(cuts.get("transitions") or ["cut", "dissolve"])
     max_transition = float(cuts.get("maxTransitionMs", 1000)) / 1000
     fps = _output(settings)["fps"]
@@ -270,6 +279,7 @@ def _validate(
             issues.append(f"item {item.item_id} is not among the included items")
         seconds = float(shot.get("seconds") or 0)
         start = float(shot.get("sourceStartSeconds") or 0)
+        minimum, maximum = cut_bounds(settings, item.kind)
         if seconds < minimum:
             issues.append(f"item {item.item_id} is shorter than {minimum:.2f} seconds")
         if seconds > maximum:
@@ -321,11 +331,24 @@ def _validate(
         elif transition >= min(float(shot["seconds"]), following):
             issues.append(f"item {shot.get('itemId')} overlaps the next shot entirely")
     used_items = [str(shot.get("itemId")) for shot in shots]
-    max_uses = int(cuts.get("maxUsesPerItem") or 0)
-    if max_uses > 0:
-        for item_id, count in Counter(used_items).items():
-            if count > max_uses:
-                issues.append(f"item {item_id} is used {count} times; at most {max_uses}")
+    photo_uses = Counter(
+        str(shot.get("itemId")) for shot in shots if shot.get("kind") == "photo"
+    )
+    for item_id, count in photo_uses.items():
+        if count > 1:
+            issues.append(f"photo {item_id} is used {count} times; a photo plays once")
+    pieces: dict[str, list[tuple[float, float]]] = {}
+    for shot in shots:
+        if shot.get("kind") == "photo":
+            continue
+        start = float(shot.get("sourceStartSeconds") or 0)
+        end = start + float(shot.get("seconds") or 0)
+        pieces.setdefault(str(shot.get("itemId")), []).append((start, end))
+    for item_id, ranges in pieces.items():
+        ranges.sort()
+        for (_, end), (start, _) in zip(ranges, ranges[1:]):
+            if start < end - 0.01:
+                issues.append(f"item {item_id} uses overlapping pieces")
     if cuts.get("onePerDuplicateGroup"):
         groups = perceptual.groups(
             [(item.item_id, item.perceptual_hash, item.captured_at) for item in items.values()]
@@ -1170,6 +1193,58 @@ if __name__ == "__main__":
     import wave
 
     import numpy as np
+
+    def sample_shot(item: Item, start: float, seconds: float) -> ShotCommand:
+        return {
+            "type": "shot",
+            "itemId": item.item_id,
+            "mediaId": item.media_id,
+            "kind": item.kind,
+            "sourceStartSeconds": start,
+            "seconds": seconds,
+            "liveLevel": 0.0,
+            "framing": None,
+            "motion": "none",
+            "transition": "cut",
+            "transitionSeconds": 0.0,
+            "role": "action",
+        }
+
+    def checked(plan: EditPlan) -> str:
+        try:
+            _validate(plan, montage, items, {}, settings)
+        except RuntimeError as exc:
+            return str(exc)
+        return ""
+
+    photo = Item("p", "mp", "photo", "key", None, None, None, "", None)
+    video = Item("v", "mv", "video", "key", 60.0, None, None, "", None)
+    items = {"p": photo, "v": video}
+    montage = Montage(
+        uuid.uuid4(),
+        uuid.uuid4(),
+        uuid.uuid4(),
+        "sample",
+        {
+            "includeItemIds": ["p", "v"],
+            "requiredItemIds": [],
+            "targetSeconds": 0,
+            "musicIds": [],
+        },
+    )
+    settings = dict(advance.resolve(None))
+    settings["cuts"]["photos"] = {"minDurationMs": 1000, "maxDurationMs": 5000}
+    settings["cuts"]["videos"] = {"minDurationMs": 1000, "maxDurationMs": 8000}
+
+    assert "photo p is used 2 times" in checked(
+        [sample_shot(photo, 0, 2), sample_shot(photo, 0, 2)]
+    )
+    assert checked([sample_shot(video, 0, 3), sample_shot(video, 10, 3)]) == ""
+    assert "overlapping pieces" in checked(
+        [sample_shot(video, 0, 3), sample_shot(video, 2, 3)]
+    )
+    assert "longer than 8.00 seconds" in checked([sample_shot(video, 0, 9)])
+    assert "shorter than 1.00 seconds" in checked([sample_shot(video, 0, 0.5)])
 
     with tempfile.TemporaryDirectory() as directory:
         work = pathlib.Path(directory)

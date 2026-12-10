@@ -23,8 +23,6 @@ SAMPLE_RATE = 22050
 HORIZON_SECONDS = 30 * 60
 MIN_BEATS = 8
 
-MIN_SECONDS = 1.5
-MAX_SECONDS = 6.0
 LIVE_HOLD = 0.5
 
 
@@ -80,7 +78,9 @@ def fit(
     words: dict[str, list[tuple[float, float]]] | None = None,
     tolerance: float | None = None,
     fps: int = editor.FPS,
+    settings: dict | None = None,
 ) -> EditPlan:
+    settings = settings or {}
     shots = _shots(plan)
     if len(shots) < 2 or len(moments) < MIN_BEATS:
         return plan
@@ -94,14 +94,15 @@ def fit(
     planned = 0.0
     for index, shot in enumerate(shots[:-1]):
         following = shots[index + 1]
-        seconds = _snapped(shot, following, moments, at, planned, window, durations, words)
+        seconds = _snapped(
+            shot, following, moments, at, planned, window, durations, words, settings
+        )
         fitted.append(_cut(shot, seconds, durations, fps))
         at += _seconds(fitted[-1]) - editor.overlap(fitted[-1])
         planned += _seconds(shot) - editor.overlap(shot)
     last = shots[-1]
-    seconds = max(
-        _frames(_seconds(last) + planned - at, fps), min(_seconds(last), MIN_SECONDS)
-    )
+    least, _ = editor.cut_bounds(settings, str(last.get("kind")))
+    seconds = max(_frames(_seconds(last) + planned - at, fps), min(_seconds(last), least))
     if words and not _safe(last, seconds, words):
         seconds = _seconds(last)
     fitted.append(_cut(last, seconds, durations, fps))
@@ -129,7 +130,7 @@ def apply(
     words = speech.words(conn, plan, settings) if protect else {}
     tolerance = float((settings.get("rhythm") or {}).get("toleranceMs") or 0) / 1000
     fps = int((settings.get("output") or {}).get("fps") or editor.FPS)
-    fitted = fit(plan, moments, _durations(conn, plan), words, tolerance, fps)
+    fitted = fit(plan, moments, _durations(conn, plan), words, tolerance, fps, settings)
     shots, changed = _shots(plan), _shots(fitted)
     moved = sum(
         1
@@ -167,12 +168,13 @@ def _snapped(
     window: float,
     durations: dict[str, float | None],
     words: dict[str, list[tuple[float, float]]],
+    settings: dict,
 ) -> float:
     if _live(shot) or _live(following):
         return _seconds(shot)
     half = editor.overlap(shot) / 2
-    least = MIN_SECONDS
-    most = min(_ceiling(shot), _source_room(shot, durations))
+    least, most = editor.cut_bounds(settings, str(shot.get("kind")))
+    most = min(most, _source_room(shot, durations))
     if most < least:
         return _seconds(shot)
     wanted = planned + _seconds(shot) - half
@@ -199,10 +201,6 @@ def _cut(
     if room != math.inf:
         seconds = min(seconds, _frames(room, fps))
     return {**shot, "seconds": round(max(seconds, 1 / fps), 3)}
-
-
-def _ceiling(shot: ShotCommand) -> float:
-    return MAX_SECONDS if _seconds(shot) <= MAX_SECONDS else math.inf
 
 
 def _source_room(shot: ShotCommand, durations: dict[str, float | None]) -> float:

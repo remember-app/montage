@@ -1,17 +1,20 @@
 import json
 
 from src.harness.policies import LOW, LevelPolicy
+from src.movie.editor import cut_bounds
 
 
 def render(
     context: dict, policy: LevelPolicy, contact: list[dict], settings: dict
 ) -> str:
     cuts = settings.get("cuts") or {}
+    photo_min, photo_max = cut_bounds(settings, "photo")
+    video_min, video_max = cut_bounds(settings, "video")
     technical = {
-        "shotSeconds": {
-            "min": float(cuts.get("minDurationMs", 1500)) / 1000,
-            "max": float(cuts.get("maxDurationMs", 6000)) / 1000,
-        },
+        "photoSeconds": {"min": photo_min, "max": photo_max},
+        "videoSeconds": {"min": video_min, "max": video_max},
+        "photoMaxUses": 1,
+        "videoPieces": "any number, not overlapping",
         "transitions": cuts.get("transitions") or ["cut", "dissolve"],
         "transitionSeconds": {
             "default": float(cuts.get("dissolveMs", 500)) / 1000,
@@ -20,8 +23,6 @@ def render(
     }
     if cuts.get("onePerDuplicateGroup"):
         technical["onePerDuplicateGroup"] = True
-    if cuts.get("maxUsesPerItem"):
-        technical["maxUsesPerItem"] = int(cuts["maxUsesPerItem"])
     if (settings.get("music") or {}).get("useSections"):
         technical["musicSections"] = True
     lines = [
@@ -42,7 +43,8 @@ if __name__ == "__main__":
 
     text = render({"movie": {}}, LOW, [], advance.resolve(None))
     assert "Technical limits:" in text
-    assert '"shotSeconds"' in text
+    assert '"photoSeconds"' in text and '"videoSeconds"' in text
+    assert '"photoMaxUses": 1' in text
     assert '"musicSections"' not in text
 
     sections = render(

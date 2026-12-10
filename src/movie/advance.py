@@ -26,13 +26,18 @@ DEFAULTS: dict[str, Any] = {
         "panPct": 0.0,
     },
     "cuts": {
-        "minDurationMs": 1500.0,
-        "maxDurationMs": 6000.0,
         "transitions": ["cut", "dissolve"],
         "dissolveMs": 500.0,
         "maxTransitionMs": 1000.0,
+        "photos": {
+            "minDurationMs": 1500.0,
+            "maxDurationMs": 6000.0,
+        },
+        "videos": {
+            "minDurationMs": 1000.0,
+            "maxDurationMs": 10000.0,
+        },
         "onePerDuplicateGroup": False,
-        "maxUsesPerItem": 0,
     },
     "speech": {
         "protectPhrases": False,
@@ -141,12 +146,23 @@ def load(conn: psycopg.Connection, montage_id: uuid.UUID) -> dict[str, Any]:
 if __name__ == "__main__":
     assert resolve(None) == DEFAULTS
     assert resolve(None) is not DEFAULTS, "the defaults must be copied"
-    kept = resolve({"cuts": {"minDurationMs": 2000, "maxUsesPerItem": 3}, "unknown": 1})
-    assert kept["cuts"]["minDurationMs"] == 2000
-    assert kept["cuts"]["maxUsesPerItem"] == 3
-    assert kept["cuts"]["maxDurationMs"] == 6000.0
+    kept = resolve(
+        {
+            "cuts": {
+                "photos": {"minDurationMs": 2000, "maxDurationMs": 3000},
+                "videos": {"maxDurationMs": 8000},
+            },
+            "unknown": 1,
+        }
+    )
+    assert kept["cuts"]["photos"]["minDurationMs"] == 2000
+    assert kept["cuts"]["photos"]["maxDurationMs"] == 3000
+    assert kept["cuts"]["videos"]["maxDurationMs"] == 8000
+    assert kept["cuts"]["videos"]["minDurationMs"] == 1000.0
     assert resolve({"frame": {"background": None}})["frame"]["background"] == "black"
-    assert resolve({"cuts": {"minDurationMs": "x"}})["cuts"]["minDurationMs"] == 1500.0
+    assert resolve({"cuts": {"photos": {"minDurationMs": "x"}}})["cuts"]["photos"][
+        "minDurationMs"
+    ] == 1500.0
     ratio = resolve({"audio": {"musicToLiveMaxRatio": 0.5}})
     assert ratio["audio"]["musicToLiveMaxRatio"] == 0.5
     photos = resolve({"photos": {"motion": "zoom_in", "zoomPct": 20, "panPct": 30}})
