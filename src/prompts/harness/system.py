@@ -61,6 +61,9 @@ Rules:
 - Build a sequence, not a list: let the time, the place and what happens carry it, alternate action
   and reaction, vary shot sizes, match the direction people face or move, close on a strong moment.
   Do not repeat a photo. Reusing one video as several different pieces is expected.
+- A movie made mostly of short stills reads as a slideshow. When a usable video carries the
+  moment, prefer it and let it run; use photos for pauses, details and what video does not cover.
+  The balance preference in the direction says which way to lean.
 - Shots in one duplicateGroup show the same moment from different sources. When the limits allow
   one per group, pick the item that serves the movie best; one video from the group may still
   contribute several non-overlapping pieces.
