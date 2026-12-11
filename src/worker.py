@@ -1,4 +1,5 @@
 import contextlib
+import json
 import logging
 import os
 import signal
@@ -13,7 +14,8 @@ from src.integrations.db import connect
 from src.jobs import analysis, derive, montage
 from src.schedules import SCHEDULES
 
-MAX_ATTEMPTS = 3
+# ponytail: analysis and montage fail fast until the provider's multimodal timeout is sorted.
+MAX_ATTEMPTS = {"media_derive": 3, "media_analysis": 1, "montage": 1}
 BACKOFF_SECONDS = 30
 IDLE_POLL_SECONDS = 30
 HEARTBEAT_SECONDS = 30
@@ -69,8 +71,9 @@ def run_once(conn: psycopg.Connection) -> bool:
 
 
 def failed(conn: psycopg.Connection, job_id: int, kind: str, ref, attempts: int, exc) -> None:
+    maximum = MAX_ATTEMPTS.get(kind, 1)
     delay = BACKOFF_SECONDS * 2 ** (attempts - 1)
-    status = "failed" if attempts >= MAX_ATTEMPTS else "queued"
+    status = "failed" if attempts >= maximum else "queued"
     conn.execute(
         """
         update jobs
@@ -88,7 +91,7 @@ def failed(conn: psycopg.Connection, job_id: int, kind: str, ref, attempts: int,
         job_id,
         kind,
         attempts,
-        MAX_ATTEMPTS,
+        maximum,
         exc,
         "" if status == "queued" else " — giving up",
     )
@@ -152,14 +155,18 @@ def reap(conn: psycopg.Connection) -> int:
     reaped = conn.execute(
         """
         update jobs
-        set status = case when attempts + 1 >= %(max)s then 'failed' else 'queued' end,
+        set status = case
+                when attempts + 1 >= coalesce((%(max)s::jsonb ->> kind)::int, 1)
+                then 'failed'
+                else 'queued'
+            end,
             attempts = attempts + 1,
-            error = 'the worker running it died',
+            error = coalesce(error, 'the worker running it died'),
             updated_at = now()
         where status = 'running' and updated_at < now() - make_interval(secs => %(stale)s)
         returning id, kind, ref, attempts, status
         """,
-        {"max": MAX_ATTEMPTS, "stale": STALE_SECONDS},
+        {"max": json.dumps(MAX_ATTEMPTS), "stale": STALE_SECONDS},
     ).fetchall()
     for job_id, kind, ref, attempts, status in reaped:
         log.warning(
@@ -167,7 +174,7 @@ def reap(conn: psycopg.Connection) -> int:
             job_id,
             kind,
             attempts,
-            MAX_ATTEMPTS,
+            MAX_ATTEMPTS.get(kind, 1),
             "" if status == "queued" else " — giving up",
         )
         if status == "failed":
@@ -262,12 +269,7 @@ def run() -> None:
     log.info("waiting for jobs: %s, concurrency %s", ", ".join(HANDLERS), concurrency)
     with Shutdown() as shutdown:
         workers = [
-            threading.Thread(
-                target=work,
-                args=(shutdown,),
-                name=f"worker-{index + 1}",
-                daemon=True,
-            )
+            threading.Thread(target=work, args=(shutdown,), name=f"worker-{index + 1}", daemon=True)
             for index in range(concurrency)
         ]
         for worker in workers:
