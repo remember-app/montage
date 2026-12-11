@@ -17,6 +17,9 @@ from src.prompts.harness import session, system
 
 log = logging.getLogger("harness.agent")
 
+# Temperature zero makes every run converge on the same film; the director gets room to differ.
+TEMPERATURE = 1.0
+
 
 def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int) -> None:
     policy = policies.get(level)
@@ -38,6 +41,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         tools=tools,
         stream=config.ai_stream(),
         cache_id=job_id,
+        temperature=TEMPERATURE,
         job_id=job_id,
     )
 
@@ -56,6 +60,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
             session_id=session_id,
             stream=config.ai_stream(),
             cache_id=job_id,
+            temperature=TEMPERATURE,
             job_id=job_id,
         )
         return reply

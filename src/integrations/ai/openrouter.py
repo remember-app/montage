@@ -18,8 +18,13 @@ def ask(
     session_id: str | int | None = None,
     max_tokens: int | None = None,
     json_mode: bool = False,
+    temperature: float = 0.0,
 ) -> Reply:
-    body: dict = {"model": config.openrouter_model(), "messages": list(messages), "temperature": 0}
+    body: dict = {
+        "model": config.openrouter_model(),
+        "messages": list(messages),
+        "temperature": temperature,
+    }
     if tools:
         body["tools"] = tool_specs(tools)
         body["tool_choice"] = "auto"

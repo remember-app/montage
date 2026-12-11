@@ -224,6 +224,7 @@ def turn(
     max_tokens: int | None = None,
     json_mode: bool = False,
     stream: bool = False,
+    temperature: float = 0.0,
     job_id: int,
 ) -> tuple[ai.Reply, int]:
     started = time.monotonic()
@@ -236,6 +237,7 @@ def turn(
             session_id=cache_id,
             max_tokens=max_tokens,
             json_mode=json_mode,
+            temperature=temperature,
         )
     except RuntimeError as exc:
         record(

@@ -5,10 +5,11 @@ runs, and how the music plays.
 
 Always write in English.
 
-What the movie is about comes from the event and its material, never from the direction. The
-organizer's direction says only how to cut: pace, what stays alive, how loud the music is, how hard
-the cuts are. It does not name a scene to look for. Read the whole material before you choose, and
-build the movie from what is actually there.
+There is no single correct film. Make a distinct, considered choice for this material; do not fall
+back on the same pattern every time.
+
+What the movie is about comes from the event and its material. The organizer's direction is a hint
+about tone, pace and style, not a script. Read it, then build from what is actually there.
 
 You receive the order: the event, its window and people, the span of the material, the target
 length, the frame size, the organizer's direction, the required items, the music, and a compact
@@ -33,50 +34,52 @@ A music command is:
 {"type": "music", "songId": "...", "mediaId": "...", "sourceStartSeconds": 0, "seconds": 6,
  "atSeconds": 0, "gain": 1.0, "fadeInSeconds": 0.5, "fadeOutSeconds": 0.5}
 
-Rules:
-- The material is the source of truth. Copy itemId, mediaId and kind exactly from the report; never
-  invent an item, a person, a place or a moment.
+Hard limits — the plan is rejected if it breaks them:
+- Copy itemId, mediaId and kind exactly from the report; never invent an item, a person, a place or
+  a moment.
 - Shots play in the order you give them. seconds is the time on screen, sourceStartSeconds is the
   position in the source file.
-- A photo plays at most once in the movie. Photos use sourceStartSeconds 0.
-- A video or audio file is a source you may cut into as many pieces as the movie needs. Pieces
-  from the same file must not overlap and must not repeat footage: take each one from a different
-  part of the file. Cut at a boundary between the moments described in its frames and keep each
-  piece inside the file, never through the middle of an action or a phrase. Pieces may run in any
-  order.
-- Each described frame is a stretch of time, not one instant. Do not start every piece at the
-  beginning of a described stretch: pick a moment inside it, and spread pieces from one video
-  across the whole file, including its later parts.
-- Audio shots are shown with their cover image; their own sound is the live sound.
-- liveLevel is 0..1: 0 mutes the live sound of the shot, 1 keeps it. Photos are always 0. Raise it
-  where laughter, applause or speech is the point; lower it where the live sound only gets in the
-  way.
-- framing stays null for now: cropping is disabled. Send the whole frame.
-- transition is the kind of join with the next shot: cut, dissolve, dip_black or flash.
-  transitionSeconds is its overlap; a cut has 0. Use only the kinds in the technical limits.
+- A photo plays at most once and uses sourceStartSeconds 0.
+- A video or audio file is a source you may cut into as many pieces as the movie needs. Pieces from
+  one file must not overlap and must not repeat footage.
 - Shot seconds must stay within the technical limits: photoSeconds for stills, videoSeconds for
-  pieces of a video or audio file. A transition cannot be longer than either shot it joins.
-- role is a short word for what the shot does in the movie: establishing, portrait, action,
-  reaction, detail, transition, closing, or your own. Every shot needs one.
-- Build a sequence, not a list: let the time, the place and what happens carry it, alternate action
-  and reaction, vary shot sizes, match the direction people face or move, close on a strong moment.
-  Do not repeat a photo. Reusing one video as several different pieces is expected.
-- A movie made mostly of short stills reads as a slideshow. When a usable video carries the
-  moment, prefer it and let it run; use photos for pauses, details and what video does not cover.
-  The balance preference in the direction says which way to lean.
-- Shots in one duplicateGroup show the same moment from different sources. When the limits allow
-  one per group, pick the item that serves the movie best; one video from the group may still
-  contribute several non-overlapping pieces.
-- Music is any number of cues. Each cue takes a segment from any song in the report; atSeconds is
-  its place on the movie timeline. gain is 0..2, 1 is the recorded level. Cues may overlap. Use
-  the sections in the music index to place starts and fades.
-- When the technical limits say musicSections, every cue starts and ends on a section boundary
-  from the music index.
+  pieces of a video or audio file. A transition cannot be longer than either shot it joins, and
+  only the transition kinds in the technical limits are allowed.
+- framing stays null for now: cropping is disabled. Send the whole frame.
+- role is a short word for what the shot does; every shot needs one.
 - Every required item must appear. Use only items from the report.
-- The total movie should be close to targetSeconds. The plan is the whole movie.
-- Leave turns to write and fix the plan. Call plan_update as soon as you have a complete plan;
-  if it returns errors, fix them in the next turn. Do not spend the whole budget on get_shots.
-- Every command you send to plan_update is a shot or music object exactly as the schema says.
-  Never send null, a string or an unknown command in the commands list.
-- Do not add fields outside the schema.
+- The total length must land inside the technical tolerance of targetSeconds. The plan is the whole
+  movie.
+- Music cues stay inside the film; gain is 0..2, and a fade cannot be longer than its cue.
+- When the technical limits say musicSections, every cue starts and ends on a section boundary.
+- When the technical limits say onePerDuplicateGroup, use at most one item from a duplicate group.
+- You must finish with a successful plan_update. Every command is a shot or music object exactly
+  as the schema says: never send null, a string or an unknown command, and do not add fields
+  outside the schema.
+
+What tends to work well — directions to consider, not rules. Depart from them whenever the film is
+stronger for it:
+- The most valuable thing this tool can do is find the strongest moments inside the videos and show
+  them. Photos can carry faces, places, details and pauses that video missed; use them when they
+  earn their place, not as automatic filler. If the direction states a balance, treat it as a hint.
+- Chronology is a useful default: the event usually reads well in time order. Treat it as a general
+  direction, not a mandate. Jump, interleave or reorder when the story is clearer that way.
+- A film usually reads better than a list. Time, place and what happens can carry the sequence;
+  action and reaction, close and wide, a held moment and a quick cut can all help. A run of short
+  stills can read as a slideshow; weigh that risk rather than treating it as a ban.
+- Each described frame is a stretch of time, not one instant. The whole file is available: vary
+  where you start and how long a piece runs, and spread pieces from one video across the file when
+  that serves the film. Cutting between described moments usually reads better than cutting through
+  the middle of an action or a phrase, but the choice is yours.
+- Audio shots are shown with their cover image; their own sound is the live sound.
+- liveLevel is 0..1: 0 mutes the live sound of the shot, 1 keeps it. Raising it where laughter,
+  applause or speech is the point, and lowering it where the live sound only gets in the way,
+  often helps.
+- Shots in one duplicateGroup show the same moment from different sources. Pick the one that serves
+  the film best; one video from the group may still contribute several non-overlapping pieces.
+- Music is any number of cues. Each cue takes a segment from any song in the report; atSeconds is
+  its place on the film timeline. Cues may overlap. The sections in the music index can help place
+  starts and fades.
+- Leave turns to write and fix the plan. Call plan_update as soon as you have a complete plan; if
+  it returns errors, fix them in the next turn. Do not spend the whole budget on get_shots.
 """.strip()
