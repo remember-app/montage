@@ -205,16 +205,20 @@ def _music(conn: psycopg.Connection, settings: dict) -> list[SongRow]:
     return tracks
 
 
+def _described(analysis: dict | None) -> bool:
+    return (analysis or {}).get("level") == "high"
+
+
 def _coverage(shots: list[ShotRow], music: list[SongRow]) -> None:
     total = len(shots) + len(music)
     if total == 0:
         raise RuntimeError("the order has no files")
-    described = sum(1 for shot in shots if shot.analysis) + sum(
-        1 for song in music if song.analysis
+    described = sum(1 for shot in shots if _described(shot.analysis)) + sum(
+        1 for song in music if _described(song.analysis)
     )
     if described / total <= THRESHOLD:
-        missing = [shot.media_id for shot in shots if not shot.analysis]
-        missing += [song.media_id for song in music if not song.analysis]
+        missing = [shot.media_id for shot in shots if not _described(shot.analysis)]
+        missing += [song.media_id for song in music if not _described(song.analysis)]
         raise RuntimeError(
             f"analysis covers {described}/{total} files; more than 95% is required; "
             f"missing: {', '.join(missing)}"

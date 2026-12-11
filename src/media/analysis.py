@@ -1,7 +1,6 @@
 import io
 import json
 import logging
-import math
 import pathlib
 import tempfile
 import uuid
@@ -12,16 +11,7 @@ from PIL import Image
 from psycopg.types.json import Jsonb
 
 from src.integrations import ai, ai_sessions, ffmpeg, storage
-from src.prompts.analysis import (
-    AUDIO_PROMPT,
-    FINAL_VIDEO_PROMPT,
-    INSTRUCTION,
-    MUSIC_PROMPT,
-    PHOTO_PROMPT,
-    SEGMENT_PROMPT,
-    SOUND_PROMPT,
-    VIDEO_PROMPT,
-)
+from src.prompts.analysis import AUDIO_PROMPT, INSTRUCTION, MUSIC_PROMPT, PHOTO_PROMPT, VIDEO_PROMPT
 
 log = logging.getLogger("media.analysis")
 
@@ -29,30 +19,22 @@ IMAGE_SIDE = 768
 METRIC_SIDE = 256
 SHARPNESS_FULL = 0.01  # ponytail: one calibration knob; tune it on real footage
 
-FRAME_STEP_SECONDS = 5
-FRAME_MIN = 3
-FRAME_MAX = 60
-
-SEGMENT_SECONDS = 20
-SEGMENT_STEP_SECONDS = 2
-SEGMENT_FRAME_MAX = 12
-
-HIGH_SEGMENT_SECONDS = 10
-HIGH_SEGMENT_STEP_SECONDS = 1
+# The whole video goes to the model; this copy only keeps the upload small.
+ANALYSIS_VIDEO_HEIGHT = 360
+ANALYSIS_VIDEO_FPS = 5
+ANALYSIS_VIDEO_CRF = 30
+ANALYSIS_VIDEO_AUDIO_BITRATE = "64k"
 
 SUMMARY_LIMIT = 500
 DESCRIPTION_LIMIT = 4000
 SEGMENT_LIMIT = 500
 COMMENT_LIMIT = 500
 
-LEVELS = ("low", "medium", "high")
 LEVEL_RANK = {"low": 0, "medium": 1, "high": 2}
 
 IMPORTANCE_KEY = "analysis.grading.importance"
 QUALITY_KEY = "analysis.grading.quality"
 MUSIC_KEY = "music.grading"
-
-USABLE_QUALITY = 3.0  # ponytail: one calibration knob; the bottom of the usable band
 
 
 def _text(value, limit: int = DESCRIPTION_LIMIT) -> str | None:
@@ -101,15 +83,6 @@ def _metrics(blob: ai.Blob) -> dict[str, str]:
         "sharpness": f"{min(float(laplacian.var()) / SHARPNESS_FULL, 1.0):.2f}",
         "brightness": f"{float(pixels.mean()):.2f}",
         "exposure": f"{1.0 - clipping:.2f}",
-    }
-
-
-def _average_metrics(measured: list[dict[str, str]]) -> dict[str, str]:
-    if not measured:
-        return {}
-    return {
-        key: f"{sum(float(one.get(key, 0.0)) for one in measured) / len(measured):.2f}"
-        for key in measured[0]
     }
 
 
@@ -185,27 +158,6 @@ def _spans(value, duration: float | None) -> list[dict] | None:
     return spans
 
 
-def _frames(value, spans: list[tuple[float, float]]) -> list[dict]:
-    described = value if isinstance(value, list) else []
-    frames = []
-    for index, (start, end) in enumerate(spans):
-        described_one = described[index] if index < len(described) else None
-        one = described_one if isinstance(described_one, dict) else {}
-        text = _text(one.get("description") or one.get("text"))
-        if text is None:
-            continue
-        frames.append(
-            {"secStart": start, "secEnd": end, "description": text, "tags": _tags(one.get("tags"))}
-        )
-    return frames
-
-
-def _has_audio(path: pathlib.Path) -> bool:
-    return any(
-        stream.get("codec_type") == "audio" for stream in ffmpeg.probe(path).get("streams", [])
-    )
-
-
 def _audio_blob(source: pathlib.Path, workdir: pathlib.Path, speech: bool) -> ai.Blob:
     sound = workdir / "sound.m4a"
     if speech:
@@ -230,29 +182,6 @@ def _image_blob(source: pathlib.Path, workdir: pathlib.Path) -> ai.Blob:
         str(jpeg),
     )
     return ai.Blob("image/jpeg", jpeg.read_bytes())
-
-
-def _still(source: pathlib.Path, moment: float, workdir: pathlib.Path, name: str) -> ai.Blob:
-    frame = workdir / f"{name}.jpg"
-    ffmpeg.run(
-        "-ss",
-        f"{moment:.3f}",
-        "-i",
-        str(source),
-        "-frames:v",
-        "1",
-        "-vf",
-        f"scale={IMAGE_SIDE}:{IMAGE_SIDE}:force_original_aspect_ratio=decrease",
-        "-q:v",
-        "3",
-        str(frame),
-    )
-    return ai.Blob("image/jpeg", frame.read_bytes())
-
-
-def _spaced_moments(length: float, step: float, minimum: int, maximum: int) -> list[float]:
-    count = minimum if length <= 0 else max(minimum, min(maximum, math.ceil(length / step)))
-    return [round(length * (index + 0.5) / count, 2) for index in range(count)]
 
 
 def _summary(answer: dict, description: str) -> str:
@@ -290,267 +219,32 @@ def _photo_analysis(
     }
 
 
-def _video_low(
-    conn: psycopg.Connection,
-    job_id: int,
-    media_id: uuid.UUID,
-    source: pathlib.Path,
-    duration: float | None,
-    workdir: pathlib.Path,
-    importance: str,
-    quality: str,
-    instruction: str,
-) -> dict:
-    length = duration or ffmpeg.duration(source) or 0.0
-    moments = _spaced_moments(length, FRAME_STEP_SECONDS, FRAME_MIN, FRAME_MAX)
-    spans = [(moment, min(moment + FRAME_STEP_SECONDS, length or moment)) for moment in moments]
-    blobs = []
-    measured = []
-    for index, moment in enumerate(moments):
-        blob = _still(source, moment, workdir, f"frame-{index}")
-        blobs.append(blob)
-        measured.append(_metrics(blob))
-    prompt = VIDEO_PROMPT.replace("{seconds}", ", ".join(f"{one:.2f}" for one in moments))
-    answer = ai_sessions.as_json(
-        conn,
-        operation="video",
-        job_id=job_id,
-        instruction=instruction,
-        prompt=f"{prompt}\n{importance}\n{quality}",
-        blobs=tuple(blobs),
+def _analysis_video(source: pathlib.Path, workdir: pathlib.Path, media_id: uuid.UUID) -> ai.Blob:
+    video = workdir / "analysis.mp4"
+    ffmpeg.run(
+        "-i",
+        str(source),
+        "-vf",
+        f"scale=-2:'min({ANALYSIS_VIDEO_HEIGHT},ih)',fps={ANALYSIS_VIDEO_FPS}",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        str(ANALYSIS_VIDEO_CRF),
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        ANALYSIS_VIDEO_AUDIO_BITRATE,
+        "-movflags",
+        "+faststart",
+        str(video),
     )
-    description = _text(answer.get("description"))
-    if description is None:
-        raise RuntimeError("the model described nothing")
-    frames = _frames(answer.get("frames"), spans)
-    by_start = {span[0]: metric for span, metric in zip(spans, measured)}
-    for frame in frames:
-        frame["tags"] = _with_metrics(frame["tags"], by_start.get(frame["secStart"], {}))
-    if not frames:
-        frames = [
-            {
-                "secStart": 0.0,
-                "secEnd": round(length, 2),
-                "description": description,
-                "tags": _average_metrics(measured),
-            }
-        ]
-    return {
-        "summary": _summary(answer, description),
-        "description": description,
-        "scoreImportance": _score(answer.get("scoreImportance")),
-        "scoreQuality": _score(answer.get("scoreQuality")),
-        "tags": _tags(answer.get("tags")),
-        "frames": frames,
-    }
-
-
-def _segment_spans(length: float, seconds: float = SEGMENT_SECONDS) -> list[tuple[float, float]]:
-    spans = []
-    start = 0.0
-    while start < length:
-        end = min(start + seconds, length)
-        spans.append((round(start, 2), round(end, 2)))
-        start = end
-    return spans
-
-
-def _file_quality(scored: list[tuple[float, float]]) -> float:
-    if len(scored) <= 1:
-        return scored[0][1] if scored else 5.0
-    total = sum(duration for duration, _ in scored)
-    if total <= 0:
-        return 5.0
-    usable = [(duration, quality) for duration, quality in scored if quality >= USABLE_QUALITY]
-    if not usable:
-        return 0.0
-    usable_seconds = sum(duration for duration, _ in usable)
-    mean = sum(duration * quality for duration, quality in usable) / usable_seconds
-    return round(usable_seconds / total * mean, 2)
-
-
-def _video_segmented(
-    conn: psycopg.Connection,
-    job_id: int,
-    media_id: uuid.UUID,
-    source: pathlib.Path,
-    duration: float | None,
-    workdir: pathlib.Path,
-    importance: str,
-    quality: str,
-    instruction: str,
-    segment_seconds: float,
-    step_seconds: float,
-) -> dict:
-    length = duration or ffmpeg.duration(source) or 0.0
-    if length <= 0:
-        return _video_low(
-            conn, job_id, media_id, source, duration, workdir, importance, quality, instruction
-        )
-
-    frames = []
-    scored = []
-    context = ""
-    for index, (start, end) in enumerate(_segment_spans(length, segment_seconds)):
-        moments = _spaced_moments(end - start, step_seconds, 2, SEGMENT_FRAME_MAX)
-        moments = [round(start + moment, 2) for moment in moments]
-        blobs = []
-        measured = []
-        for order, moment in enumerate(moments):
-            blob = _still(source, moment, workdir, f"segment-{index}-{order}")
-            blobs.append(blob)
-            measured.append(_metrics(blob))
-        prompt = SEGMENT_PROMPT.replace(
-            "{seconds}", ", ".join(f"{one:.2f}" for one in moments)
-        ).replace("{context}", context or "nothing yet")
-        answer = ai_sessions.as_json(
-            conn,
-            operation="video",
-            job_id=job_id,
-            instruction=instruction,
-            prompt=f"{prompt}\n{quality}",
-            blobs=tuple(blobs),
-        )
-        description = _text(answer.get("description"))
-        if description is None:
-            raise RuntimeError(f"the model described nothing in segment {index}")
-        segment_quality = _score(answer.get("scoreQuality"))
-        tags = _tags(answer.get("tags")) or {}
-        tags["scoreQuality"] = str(segment_quality)
-        tags = _with_metrics(tags, _average_metrics(measured)) or tags
-        frames.append({"secStart": start, "secEnd": end, "description": description, "tags": tags})
-        scored.append((end - start, segment_quality))
-        context = _text(answer.get("context"), SUMMARY_LIMIT) or description
-
-    summary_input = json.dumps(
-        [
-            {"secStart": one["secStart"], "secEnd": one["secEnd"], "text": one["description"]}
-            for one in frames
-        ],
-        ensure_ascii=False,
-    )
-    prompt = FINAL_VIDEO_PROMPT.replace("{segments}", summary_input)
-    answer = ai_sessions.as_json(
-        conn,
-        operation="text",
-        job_id=job_id,
-        instruction=instruction,
-        prompt=f"{prompt}\n{importance}",
-    )
-    description = _text(answer.get("description")) or frames[-1]["description"]
-    return {
-        "summary": _summary(answer, description),
-        "description": description,
-        "scoreImportance": _score(answer.get("scoreImportance")),
-        "scoreQuality": _file_quality(scored),
-        "tags": _tags(answer.get("tags")),
-        "frames": frames,
-    }
-
-
-def _video_medium(
-    conn: psycopg.Connection,
-    job_id: int,
-    media_id: uuid.UUID,
-    source: pathlib.Path,
-    duration: float | None,
-    workdir: pathlib.Path,
-    importance: str,
-    quality: str,
-    instruction: str,
-) -> dict:
-    return _video_segmented(
-        conn,
-        job_id,
-        media_id,
-        source,
-        duration,
-        workdir,
-        importance,
-        quality,
-        instruction,
-        SEGMENT_SECONDS,
-        SEGMENT_STEP_SECONDS,
-    )
-
-
-def _video_high(
-    conn: psycopg.Connection,
-    job_id: int,
-    media_id: uuid.UUID,
-    source: pathlib.Path,
-    duration: float | None,
-    workdir: pathlib.Path,
-    importance: str,
-    quality: str,
-    instruction: str,
-) -> dict:
-    return _video_segmented(
-        conn,
-        job_id,
-        media_id,
-        source,
-        duration,
-        workdir,
-        importance,
-        quality,
-        instruction,
-        HIGH_SEGMENT_SECONDS,
-        HIGH_SEGMENT_STEP_SECONDS,
-    )
-
-
-def _audio_refused(exc: BaseException) -> bool:
-    """The provider's own audio moderation, not a broken request."""
-    text = str(exc)
-    return "data_inspection_failed" in text or (
-        "Input audio data may contain inappropriate content" in text
-    )
-
-
-def _sound_analysis(
-    conn: psycopg.Connection,
-    job_id: int,
-    media_id: uuid.UUID,
-    source: pathlib.Path,
-    duration: float | None,
-    workdir: pathlib.Path,
-    instruction: str,
-) -> tuple[str | None, dict | None, list[dict] | None, list[dict] | None]:
-    try:
-        answer = ai_sessions.as_json(
-            conn,
-            operation="video",
-            job_id=job_id,
-            instruction=instruction,
-            prompt=SOUND_PROMPT,
-            blobs=(_audio_blob(source, workdir, speech=True),),
-        )
-    except ai.AnswerError as exc:
-        if "answered with list, not an object" not in str(exc):
-            raise
-        # ponytail: a list-shaped sound answer is dropped; teach the model the schema
-        # if it keeps happening.
-        log.warning(
-            "media %s: the sound analysis answered with a list; keeping the video without it",
-            media_id,
-        )
-        return None, None, None, None
-    except RuntimeError as exc:
-        if not _audio_refused(exc):
-            raise
-        log.warning(
-            "media %s: the provider refused the sound track; keeping the video without it: %s",
-            media_id,
-            str(exc)[:300],
-        )
-        return None, None, None, None
-    return (
-        _text(answer.get("description")),
-        _tags(answer.get("tags")),
-        _spans(answer.get("sounds"), duration),
-        _spans(answer.get("words"), duration),
-    )
+    data = video.read_bytes()
+    log.info("media %s: analysis video %.1f MB", media_id, len(data) / 1e6)
+    return ai.Blob("video/mp4", data)
 
 
 def _video_analysis(
@@ -562,44 +256,35 @@ def _video_analysis(
     workdir: pathlib.Path,
     importance: str,
     quality: str,
-    level: str,
 ) -> dict:
-    instruction = _event_instruction(conn, media_id)
-    if level == "high":
-        result = _video_high(
-            conn, job_id, media_id, source, duration, workdir, importance, quality, instruction
-        )
-    elif level == "medium":
-        result = _video_medium(
-            conn, job_id, media_id, source, duration, workdir, importance, quality, instruction
-        )
-    else:
-        result = _video_low(
-            conn, job_id, media_id, source, duration, workdir, importance, quality, instruction
-        )
-
-    tags = result["tags"]
-    sounds = words = None
-    if _has_audio(source):
-        sound_description, sound_tags, sounds, words = _sound_analysis(
-            conn, job_id, media_id, source, duration, workdir, instruction
-        )
-        tags = tags or {}
-        if sound_description:
-            tags["soundDescription"] = sound_description
-        if sound_tags:
-            tags.update({f"sound.{key}": value for key, value in sound_tags.items()})
-
+    length = duration or ffmpeg.duration(source) or 0.0
+    prompt = VIDEO_PROMPT.replace("{seconds}", f"{length:.1f}")
+    answer = ai_sessions.as_json(
+        conn,
+        operation="video",
+        job_id=job_id,
+        instruction=_event_instruction(conn, media_id),
+        prompt=f"{prompt}\n{importance}\n{quality}",
+        blobs=(_analysis_video(source, workdir, media_id),),
+    )
+    description = _text(answer.get("description"))
+    if description is None:
+        raise RuntimeError("the model described nothing")
+    frames = _spans(answer.get("frames"), length) or []
+    if not frames:
+        frames = [
+            {"secStart": 0.0, "secEnd": round(length, 2), "description": description, "tags": None}
+        ]
     return {
-        "level": level,
-        "summary": result["summary"],
-        "description": result["description"],
-        "scoreImportance": result["scoreImportance"],
-        "scoreQuality": result["scoreQuality"],
-        "tags": tags,
-        "frames": result["frames"],
-        "sounds": sounds,
-        "words": words,
+        "level": "high",
+        "summary": _summary(answer, description),
+        "description": description,
+        "scoreImportance": _score(answer.get("scoreImportance")),
+        "scoreQuality": _score(answer.get("scoreQuality")),
+        "tags": _tags(answer.get("tags")),
+        "frames": frames,
+        "sounds": _spans(answer.get("sounds"), length),
+        "words": _spans(answer.get("words"), length),
     }
 
 
@@ -728,11 +413,8 @@ def _store_song(conn: psycopg.Connection, media_id: uuid.UUID, analysis: dict) -
     return landed
 
 
-def _video_level(level: str | None) -> str:
-    return level if level in LEVELS else "low"
-
-
 def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int) -> None:
+    # Analysis has one mode; the job's level is kept for the queue contract only.
     item = _item_exists(conn, ref)
     song = _song_exists(conn, ref)
     if not item and not song:
@@ -768,15 +450,7 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
                 analysis = _photo_analysis(conn, job_id, ref, source, workdir, importance, quality)
             elif kind == "video":
                 analysis = _video_analysis(
-                    conn,
-                    job_id,
-                    ref,
-                    source,
-                    duration,
-                    workdir,
-                    importance,
-                    quality,
-                    _video_level(level),
+                    conn, job_id, ref, source, duration, workdir, importance, quality
                 )
             else:
                 analysis = _audio_analysis(
@@ -794,11 +468,55 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
 
 
 if __name__ == "__main__":
-    assert _segment_spans(60) == [(0.0, 20.0), (20.0, 40.0), (40.0, 60.0)]
-    assert len(_segment_spans(60, HIGH_SEGMENT_SECONDS)) == 6
-    assert _segment_spans(0) == []
-    assert len(_spaced_moments(10.0, HIGH_SEGMENT_STEP_SECONDS, 2, SEGMENT_FRAME_MAX)) == 10
-    refused = RuntimeError('model request failed: 400 {"error":{"code":"data_inspection_failed"}}')
-    assert _audio_refused(refused)
-    assert not _audio_refused(RuntimeError("model request failed: 500 boom"))
+    spans = _spans(
+        [
+            {"secStart": 3, "secEnd": 1, "description": "the end"},
+            {"secStart": -2, "secEnd": 2, "description": "the start"},
+        ],
+        5,
+    )
+    assert spans == [
+        {"secStart": 0.0, "secEnd": 2.0, "description": "the start", "tags": None},
+        {"secStart": 3.0, "secEnd": 3.0, "description": "the end", "tags": None},
+    ]
+    assert _spans([{"secStart": 0, "secEnd": 1}], 5) == []
+    assert _score("20") == 10.0 and _score("bad") == 5.0
+    assert "{seconds}" in VIDEO_PROMPT
+
+    class Conn:
+        def execute(self, *_args):
+            return self
+
+        def fetchone(self):
+            return None
+
+    def fake_video(*_args):
+        return ai.Blob("video/mp4", b"video")
+
+    def fake_answer(*_args, **_kwargs):
+        return {
+            "summary": "s",
+            "description": "d",
+            "scoreImportance": 7,
+            "scoreQuality": 6,
+            "tags": {"a": "b"},
+            "frames": [{"secStart": 0, "secEnd": 4, "description": "f"}],
+            "sounds": [],
+            "words": [],
+        }
+
+    original = (_analysis_video, ai_sessions.as_json)
+    try:
+        _analysis_video = fake_video
+        ai_sessions.as_json = fake_answer
+        result = _video_analysis(
+            Conn(), 1, uuid.uuid4(), pathlib.Path("x"), 4.0, pathlib.Path("."), "i", "q"
+        )
+        assert result["level"] == "high"
+        assert result["frames"] == [
+            {"secStart": 0.0, "secEnd": 4.0, "description": "f", "tags": None}
+        ]
+        assert result["sounds"] == [] and result["words"] == []
+    finally:
+        _analysis_video, ai_sessions.as_json = original
     print("ok")

@@ -37,6 +37,8 @@ def part(blob: Blob) -> dict:
     data = base64.b64encode(blob.data).decode()
     if blob.mime_type.startswith("image/"):
         return {"type": "image_url", "image_url": {"url": f"data:{blob.mime_type};base64,{data}"}}
+    if blob.mime_type.startswith("video/"):
+        return {"type": "video_url", "video_url": {"url": f"data:{blob.mime_type};base64,{data}"}}
     if blob.mime_type.startswith("audio/"):
         fmt = AUDIO_FORMATS.get(blob.mime_type)
         if fmt is None:
@@ -85,3 +87,10 @@ def tool_messages(call: ToolCall, result: ToolResult) -> list[dict]:
     if result.blobs:
         messages.append(user("Media loaded for inspection.", result.blobs))
     return messages
+
+
+if __name__ == "__main__":
+    video = part(Blob("video/mp4", b"x"))
+    assert video["type"] == "video_url"
+    assert video["video_url"]["url"].startswith("data:video/mp4;base64,")
+    print("ok")

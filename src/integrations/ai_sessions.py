@@ -76,6 +76,9 @@ def _blob_types(content) -> list[str]:
         if part.get("type") == "image_url":
             url = (part.get("image_url") or {}).get("url") or ""
             found.append(url[5:].split(";", 1)[0] if url.startswith("data:") else "image")
+        elif part.get("type") == "video_url":
+            url = (part.get("video_url") or {}).get("url") or ""
+            found.append(url[5:].split(";", 1)[0] if url.startswith("data:") else "video")
         elif part.get("type") == "input_audio":
             fmt = (part.get("input_audio") or {}).get("format") or "audio"
             found.append(f"audio/{fmt}")
@@ -313,7 +316,14 @@ if __name__ == "__main__":
     entry = _entry(
         [
             ai_messages.system("be brief"),
-            ai_messages.user("look", (ai.Blob("image/jpeg", b"x"), ai.Blob("audio/mp4", b"y"))),
+            ai_messages.user(
+                "look",
+                (
+                    ai.Blob("image/jpeg", b"x"),
+                    ai.Blob("video/mp4", b"z"),
+                    ai.Blob("audio/mp4", b"y"),
+                ),
+            ),
             {"role": "tool", "tool_call_id": "c1", "content": "ok"},
         ],
         ai.Reply("done", ai.Usage(cost_usd=0.1), "gen1"),
@@ -325,7 +335,7 @@ if __name__ == "__main__":
         "toolCallId": None,
         "toolCalls": [],
     }
-    assert entry["input"]["messages"][1]["blobs"] == ["image/jpeg", "audio/m4a"]
+    assert entry["input"]["messages"][1]["blobs"] == ["image/jpeg", "video/mp4", "audio/m4a"]
     assert entry["input"]["messages"][2]["toolCallId"] == "c1"
     assert entry["output"]["responseId"] == "gen1"
     print("ok")
