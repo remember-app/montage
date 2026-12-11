@@ -56,7 +56,7 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
     advance_settings = advance.resolve(settings.get("advanceSettings"))
     _journal(conn, ref, settings, advance_settings)
     log.info("montage %s advance settings: %s", ref, advance_settings)
-    level = preparation.level(settings)
+    level = level or preparation.level(settings)
     conn.execute("update montages set status = 'processing', error = null where id = %s", (ref,))
     log.info("montage %s level: %s", ref, level)
 

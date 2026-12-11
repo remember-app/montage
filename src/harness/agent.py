@@ -25,7 +25,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
     specs = registry.specs(tools_context)
     tools = tuple(spec[0] for spec in specs.values())
     history = [
-        ai_messages.system(system.SYSTEM),
+        ai_messages.system(system.render(policy)),
         ai_messages.user(
             session.render(built.data, policy, built.labels, built.order.advance_settings),
             (built.contact,) if built.contact else (),

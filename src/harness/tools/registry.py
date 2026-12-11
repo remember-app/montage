@@ -77,6 +77,7 @@ def specs(
 ) -> dict[str, tuple[Tool, Callable[[ToolContext, ToolCall], ToolResult]]]:
     max_batch = context.policy.max_get_shots_batch
     max_tracks = context.policy.max_distinct_tracks
+    listen = "Songs and videos" if context.policy.inspect_shots else "Songs only"
     all_specs = {
         "get_shots": (
             Tool(
@@ -102,7 +103,7 @@ def specs(
             Tool(
                 "inspect",
                 "Load audio into the conversation so you can hear it. "
-                f"Songs only, at most {max_tracks} different tracks per montage.",
+                f"{listen}, at most {max_tracks} different files per montage.",
                 {
                     "type": "object",
                     "properties": {

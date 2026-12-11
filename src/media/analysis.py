@@ -37,6 +37,9 @@ SEGMENT_SECONDS = 20
 SEGMENT_STEP_SECONDS = 2
 SEGMENT_FRAME_MAX = 12
 
+HIGH_SEGMENT_SECONDS = 10
+HIGH_SEGMENT_STEP_SECONDS = 1
+
 SUMMARY_LIMIT = 500
 DESCRIPTION_LIMIT = 4000
 SEGMENT_LIMIT = 500
@@ -342,11 +345,11 @@ def _video_low(
     }
 
 
-def _segment_spans(length: float) -> list[tuple[float, float]]:
+def _segment_spans(length: float, seconds: float = SEGMENT_SECONDS) -> list[tuple[float, float]]:
     spans = []
     start = 0.0
     while start < length:
-        end = min(start + SEGMENT_SECONDS, length)
+        end = min(start + seconds, length)
         spans.append((round(start, 2), round(end, 2)))
         start = end
     return spans
@@ -366,7 +369,7 @@ def _file_quality(scored: list[tuple[float, float]]) -> float:
     return round(usable_seconds / total * mean, 2)
 
 
-def _video_medium(
+def _video_segmented(
     conn: psycopg.Connection,
     job_id: int,
     media_id: uuid.UUID,
@@ -376,6 +379,8 @@ def _video_medium(
     importance: str,
     quality: str,
     instruction: str,
+    segment_seconds: float,
+    step_seconds: float,
 ) -> dict:
     length = duration or ffmpeg.duration(source) or 0.0
     if length <= 0:
@@ -386,8 +391,8 @@ def _video_medium(
     frames = []
     scored = []
     context = ""
-    for index, (start, end) in enumerate(_segment_spans(length)):
-        moments = _spaced_moments(end - start, SEGMENT_STEP_SECONDS, 2, SEGMENT_FRAME_MAX)
+    for index, (start, end) in enumerate(_segment_spans(length, segment_seconds)):
+        moments = _spaced_moments(end - start, step_seconds, 2, SEGMENT_FRAME_MAX)
         moments = [round(start + moment, 2) for moment in moments]
         blobs = []
         measured = []
@@ -443,8 +448,56 @@ def _video_medium(
     }
 
 
-def _video_high(*_args, **_kwargs) -> dict:
-    raise RuntimeError("high video analysis is not implemented yet")
+def _video_medium(
+    conn: psycopg.Connection,
+    job_id: int,
+    media_id: uuid.UUID,
+    source: pathlib.Path,
+    duration: float | None,
+    workdir: pathlib.Path,
+    importance: str,
+    quality: str,
+    instruction: str,
+) -> dict:
+    return _video_segmented(
+        conn,
+        job_id,
+        media_id,
+        source,
+        duration,
+        workdir,
+        importance,
+        quality,
+        instruction,
+        SEGMENT_SECONDS,
+        SEGMENT_STEP_SECONDS,
+    )
+
+
+def _video_high(
+    conn: psycopg.Connection,
+    job_id: int,
+    media_id: uuid.UUID,
+    source: pathlib.Path,
+    duration: float | None,
+    workdir: pathlib.Path,
+    importance: str,
+    quality: str,
+    instruction: str,
+) -> dict:
+    return _video_segmented(
+        conn,
+        job_id,
+        media_id,
+        source,
+        duration,
+        workdir,
+        importance,
+        quality,
+        instruction,
+        HIGH_SEGMENT_SECONDS,
+        HIGH_SEGMENT_STEP_SECONDS,
+    )
 
 
 def _audio_refused(exc: BaseException) -> bool:
@@ -513,7 +566,9 @@ def _video_analysis(
 ) -> dict:
     instruction = _event_instruction(conn, media_id)
     if level == "high":
-        result = _video_high(conn, media_id, source, duration, workdir, importance, quality)
+        result = _video_high(
+            conn, job_id, media_id, source, duration, workdir, importance, quality, instruction
+        )
     elif level == "medium":
         result = _video_medium(
             conn, job_id, media_id, source, duration, workdir, importance, quality, instruction
@@ -674,7 +729,7 @@ def _store_song(conn: psycopg.Connection, media_id: uuid.UUID, analysis: dict) -
 
 
 def _video_level(level: str | None) -> str:
-    return level if level in LEVELS else "medium"
+    return level if level in LEVELS else "low"
 
 
 def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int) -> None:
@@ -713,7 +768,14 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
                 analysis = _photo_analysis(conn, job_id, ref, source, workdir, importance, quality)
             elif kind == "video":
                 analysis = _video_analysis(
-                    conn, job_id, ref, source, duration, workdir, importance, quality,
+                    conn,
+                    job_id,
+                    ref,
+                    source,
+                    duration,
+                    workdir,
+                    importance,
+                    quality,
                     _video_level(level),
                 )
             else:
@@ -732,9 +794,11 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
 
 
 if __name__ == "__main__":
-    refused = RuntimeError(
-        'model request failed: 400 {"error":{"code":"data_inspection_failed"}}'
-    )
+    assert _segment_spans(60) == [(0.0, 20.0), (20.0, 40.0), (40.0, 60.0)]
+    assert len(_segment_spans(60, HIGH_SEGMENT_SECONDS)) == 6
+    assert _segment_spans(0) == []
+    assert len(_spaced_moments(10.0, HIGH_SEGMENT_STEP_SECONDS, 2, SEGMENT_FRAME_MAX)) == 10
+    refused = RuntimeError('model request failed: 400 {"error":{"code":"data_inspection_failed"}}')
     assert _audio_refused(refused)
     assert not _audio_refused(RuntimeError("model request failed: 500 boom"))
     print("ok")

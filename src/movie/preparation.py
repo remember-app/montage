@@ -35,6 +35,7 @@ class ShotRow:
     key: str
     labels: list[str]
     place: tuple[float, float] | None = None
+    listen_key: str | None = None
 
     @property
     def place_text(self) -> str | None:
@@ -120,6 +121,7 @@ def _shots(conn: psycopg.Connection, settings: dict) -> list[ShotRow]:
                ),
                m.perceptual_hash,
                m.storage_key,
+               (select pm.storage_key from media_items pm where pm.id = pi.compressed_id),
                (m.meta->'place'->>'latitude')::float8,
                (m.meta->'place'->>'longitude')::float8
         from project_items pi join media_items m on m.id = pi.original_id
@@ -148,6 +150,7 @@ def _shots(conn: psycopg.Connection, settings: dict) -> list[ShotRow]:
             key,
             labels.get(str(item_id), []),
             (latitude, longitude) if latitude is not None and longitude is not None else None,
+            listen_key,
         )
         for (
             item_id,
@@ -162,6 +165,7 @@ def _shots(conn: psycopg.Connection, settings: dict) -> list[ShotRow]:
             thumbnail_key,
             perceptual_hash,
             key,
+            listen_key,
             latitude,
             longitude,
         ) in rows

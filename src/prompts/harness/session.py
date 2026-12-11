@@ -4,9 +4,7 @@ from src.harness.policies import LOW, LevelPolicy
 from src.movie.editor import cut_bounds
 
 
-def render(
-    context: dict, policy: LevelPolicy, contact: list[dict], settings: dict
-) -> str:
+def render(context: dict, policy: LevelPolicy, contact: list[dict], settings: dict) -> str:
     cuts = settings.get("cuts") or {}
     photo_min, photo_max = cut_bounds(settings, "photo")
     video_min, video_max = cut_bounds(settings, "video")
@@ -29,8 +27,8 @@ def render(
         "Here is the order and the material.",
         json.dumps(context, ensure_ascii=False),
         f"Technical limits: {json.dumps(technical, ensure_ascii=False)}",
-        f"Budget: {policy.max_turns} turns, {policy.max_tool_calls} tool calls, "
-        f"{policy.max_distinct_tracks} tracks to listen to.",
+        f"Level {policy.name}. Budget: {policy.max_turns} turns, "
+        f"{policy.max_tool_calls} tool calls, {policy.max_distinct_tracks} files to listen to.",
     ]
     if contact:
         lines.append("The attached contact sheet shows these shots, in this order:")
@@ -47,11 +45,6 @@ if __name__ == "__main__":
     assert '"photoMaxUses": 1' in text
     assert '"musicSections"' not in text
 
-    sections = render(
-        {"movie": {}},
-        LOW,
-        [],
-        advance.resolve({"music": {"useSections": True}}),
-    )
+    sections = render({"movie": {}}, LOW, [], advance.resolve({"music": {"useSections": True}}))
     assert '"musicSections": true' in sections
     print("ok")
