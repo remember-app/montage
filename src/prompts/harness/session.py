@@ -28,7 +28,7 @@ def render(context: dict, policy: LevelPolicy, contact: list[dict], settings: di
         json.dumps(context, ensure_ascii=False),
         f"Technical limits: {json.dumps(technical, ensure_ascii=False)}",
         f"Level {policy.name}. Budget: {policy.max_turns} turns, "
-        f"{policy.max_tool_calls} tool calls, {policy.max_distinct_tracks} files to listen to.",
+        f"{policy.max_tool_calls} tool calls.",
     ]
     if contact:
         lines.append("The attached contact sheet shows these shots, in this order:")

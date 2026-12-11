@@ -35,7 +35,6 @@ class ToolCall:
 class ToolResult:
     call_id: str
     text: str = ""
-    blobs: tuple[Blob, ...] = ()
     is_error: bool = False
     name: str = ""
 

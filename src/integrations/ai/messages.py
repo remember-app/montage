@@ -83,10 +83,7 @@ def tool_specs(tools: tuple[Tool, ...]) -> list[dict]:
 
 def tool_messages(call: ToolCall, result: ToolResult) -> list[dict]:
     content = result.text or ("error" if result.is_error else "ok")
-    messages = [{"role": "tool", "tool_call_id": call.id, "content": content}]
-    if result.blobs:
-        messages.append(user("Media loaded for inspection.", result.blobs))
-    return messages
+    return [{"role": "tool", "tool_call_id": call.id, "content": content}]
 
 
 if __name__ == "__main__":

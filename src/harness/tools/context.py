@@ -16,7 +16,6 @@ class ToolContext:
     order: Order
     shots: dict[str, ShotRow]
     songs: dict[str, SongRow]
-    inspected: set[str] = dataclasses.field(default_factory=set)
     versions: list[list] = dataclasses.field(default_factory=list)
 
 

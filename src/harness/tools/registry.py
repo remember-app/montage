@@ -1,6 +1,6 @@
 from typing import Callable
 
-from src.harness.tools import get_shots, inspect, plan_update
+from src.harness.tools import get_shots, plan_update
 from src.harness.tools.context import ToolContext
 from src.integrations.ai import Tool, ToolCall, ToolResult
 
@@ -76,8 +76,6 @@ def specs(
     context: ToolContext,
 ) -> dict[str, tuple[Tool, Callable[[ToolContext, ToolCall], ToolResult]]]:
     max_batch = context.policy.max_get_shots_batch
-    max_tracks = context.policy.max_distinct_tracks
-    listen = "Songs and videos" if context.policy.inspect_shots else "Songs only"
     all_specs = {
         "get_shots": (
             Tool(
@@ -98,22 +96,6 @@ def specs(
                 },
             ),
             get_shots.run,
-        ),
-        "inspect": (
-            Tool(
-                "inspect",
-                "Load audio into the conversation so you can hear it. "
-                f"{listen}, at most {max_tracks} different files per montage.",
-                {
-                    "type": "object",
-                    "properties": {
-                        "mediaIds": {"type": "array", "items": {"type": "string"}, "minItems": 1}
-                    },
-                    "required": ["mediaIds"],
-                    "additionalProperties": False,
-                },
-            ),
-            inspect.run,
         ),
         "plan_update": (
             Tool(
