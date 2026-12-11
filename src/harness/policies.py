@@ -15,6 +15,7 @@ class LevelPolicy:
     tools: tuple[str, ...]
 
 
+# max_shots must match LEVEL_MAX_SHOTS in projects/api/src/services/montage/limits.ts.
 LOW = LevelPolicy(
     name="low",
     max_turns=10,
