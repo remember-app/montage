@@ -86,7 +86,7 @@ def openrouter_endpoint() -> str:
 
 
 def ai_timeout_seconds() -> int:
-    return positive("AI_TIMEOUT_SECONDS", 180)
+    return positive("AI_TIMEOUT_SECONDS", 600)
 
 
 def ai_stream() -> bool:
