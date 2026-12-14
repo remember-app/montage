@@ -24,7 +24,8 @@ def cleanup(conn: psycopg.Connection) -> int:
         conn.execute(
             """
             update uploads
-            set status = 'failed', error_code = 'expired', error = 'upload expired',
+            set status = 'failed',
+                failure = jsonb_build_object('code', 'expired', 'message', 'upload expired'),
                 updated_at = now()
             where id = %s and status in ('pending', 'uploading')
             """,
