@@ -30,8 +30,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
     history = [
         ai_messages.system(system.SYSTEM),
         ai_messages.user(
-            session.render(built.data, policy, built.labels, built.order.advance_settings),
-            (built.contact,) if built.contact else (),
+            session.render(built.data, policy, built.order.advance_settings),
         ),
     ]
     first, session_id = ai_sessions.turn(

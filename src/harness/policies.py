@@ -11,7 +11,6 @@ class LevelPolicy:
     max_shots: int
     max_get_shots_batch: int
     max_plan_versions: int
-    contact_sheet_shots: int
     tools: tuple[str, ...]
 
 
@@ -23,7 +22,6 @@ LOW = LevelPolicy(
     max_shots=60,
     max_get_shots_batch=8,
     max_plan_versions=4,
-    contact_sheet_shots=20,
     tools=("get_shots", "plan_update"),
 )
 
@@ -34,7 +32,6 @@ MEDIUM = LevelPolicy(
     max_shots=150,
     max_get_shots_batch=12,
     max_plan_versions=6,
-    contact_sheet_shots=40,
     tools=("get_shots", "plan_update"),
 )
 
@@ -45,7 +42,6 @@ HIGH = LevelPolicy(
     max_shots=400,
     max_get_shots_batch=24,
     max_plan_versions=10,
-    contact_sheet_shots=60,
     tools=("get_shots", "plan_update"),
 )
 
@@ -71,7 +67,6 @@ if __name__ == "__main__":
             "max_shots",
             "max_get_shots_batch",
             "max_plan_versions",
-            "contact_sheet_shots",
         ):
             assert getattr(higher, field) > getattr(lower, field), field
     try:

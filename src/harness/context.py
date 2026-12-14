@@ -1,20 +1,13 @@
-"""Компактный контекст для агента: индекс кадров, музыка и контактный лист."""
+"""Компактный контекст для агента: индекс кадров и музыка."""
 
 import dataclasses
-import io
 import logging
-import math
-import pathlib
-import tempfile
 import uuid
 
 import psycopg
-from PIL import Image, ImageDraw, ImageFont
 from psycopg.types.json import Jsonb
 
 from src.harness.policies import LevelPolicy
-from src.integrations import storage
-from src.integrations.ai import Blob
 from src.media import perceptual
 from src.movie import preparation
 
@@ -22,15 +15,12 @@ log = logging.getLogger("harness.context")
 
 SUMMARY_LIMIT = 240
 SECTION_LIMIT = 20
-TILE = 240
 
 
 @dataclasses.dataclass
 class Context:
     order: preparation.Order
     data: dict
-    contact: Blob | None
-    labels: list[dict]
 
 
 def build(conn: psycopg.Connection, montage_id: uuid.UUID, policy: LevelPolicy) -> Context:
@@ -54,15 +44,13 @@ def build(conn: psycopg.Connection, montage_id: uuid.UUID, policy: LevelPolicy) 
     ).rowcount
     if not landed:
         raise RuntimeError(f"montage {montage_id} went away while preparing context")
-    contact, labels = _contact_sheet(order, policy)
     log.info(
-        "montage %s context: %s shots, %s tracks, contact sheet %s",
+        "montage %s context: %s shots, %s tracks",
         montage_id,
         len(order.shots),
         len(order.music),
-        "yes" if contact else "no",
     )
-    return Context(order, data, contact, labels)
+    return Context(order, data)
 
 
 def _direction(settings: dict) -> str | None:
@@ -173,71 +161,6 @@ def _text(value, limit: int) -> str | None:
     return text[:limit] or None
 
 
-def _contact_sheet(order: preparation.Order, policy: LevelPolicy) -> tuple[Blob | None, list[dict]]:
-    required = {str(one) for one in order.settings.get("requiredItemIds") or []}
-    chosen = sorted(
-        order.shots,
-        key=lambda shot: (
-            shot.item_id not in required,
-            -_score(shot, "scoreImportance"),
-            -_score(shot, "scoreQuality"),
-        ),
-    )[: policy.contact_sheet_shots]
-    chosen = [shot for shot in chosen if shot.thumbnail_key]
-    if not chosen:
-        return None, []
-
-    tiles: list[Image.Image] = []
-    labels: list[dict] = []
-    with tempfile.TemporaryDirectory() as directory:
-        for shot in chosen:
-            key = shot.thumbnail_key
-            if not key:
-                continue
-            label = len(labels) + 1
-            path = pathlib.Path(directory) / f"tile-{label}.jpg"
-            try:
-                storage.download(key, path)
-                image = Image.open(path).convert("RGB")
-            except Exception:
-                log.warning("contact sheet: cannot read the thumb of %s", shot.item_id)
-                continue
-            tiles.append(_tile(image, label))
-            labels.append({"label": label, "itemId": shot.item_id})
-
-    if not tiles:
-        return None, []
-    columns = min(4, len(tiles))
-    rows = math.ceil(len(tiles) / columns)
-    sheet = Image.new("RGB", (columns * TILE, rows * TILE), (0, 0, 0))
-    for index, tile in enumerate(tiles):
-        sheet.paste(tile, ((index % columns) * TILE, (index // columns) * TILE))
-    buffer = io.BytesIO()
-    sheet.save(buffer, "JPEG", quality=85)
-    return Blob("image/jpeg", buffer.getvalue()), labels
-
-
-def _tile(image: Image.Image, label: int) -> Image.Image:
-    image.thumbnail((TILE, TILE))
-    tile = Image.new("RGB", (TILE, TILE), (0, 0, 0))
-    tile.paste(image, ((TILE - image.width) // 2, (TILE - image.height) // 2))
-    draw = ImageDraw.Draw(tile)
-    try:
-        font = ImageFont.load_default(size=28)
-    except TypeError:
-        font = ImageFont.load_default()
-    text = str(label)
-    box = draw.textbbox((0, 0), text, font=font)
-    draw.rectangle((4, 4, 4 + box[2] + 8, 4 + box[3] + 8), fill=(0, 0, 0))
-    draw.text((8, 6), text, fill=(255, 255, 255), font=font)
-    return tile
-
-
-def _score(shot: preparation.ShotRow, key: str) -> float:
-    value = (shot.analysis or {}).get(key)
-    return float(value) if isinstance(value, (int, float)) else 0.0
-
-
 if __name__ == "__main__":
     timestamp = "2026-11-16T12:00:00+00:00"
 
@@ -281,7 +204,7 @@ if __name__ == "__main__":
             shots,
             [],
         ),
-        type("Policy", (), {"name": "low", "contact_sheet_shots": 20})(),
+        type("Policy", (), {"name": "low"})(),
     )
     assert data["shots"][0]["duplicateGroup"] == "g1"
     assert data["shots"][0]["hasAudio"] is True
@@ -297,8 +220,6 @@ if __name__ == "__main__":
     assert shots[0].place_text is None
     assert shots[0].orientation == "portrait"
 
-    tile = _tile(Image.new("RGB", (100, 100), (255, 0, 0)), 1)
-    assert tile.size == (TILE, TILE)
     assert _direction({"prompt": None, "preferences": []}) is None
     assert _direction({"prompt": "free"}) == "free"
     assert (
