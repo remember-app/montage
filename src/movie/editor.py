@@ -97,9 +97,7 @@ def _declick(seconds: float, edge: float) -> str:
     return f"afade=t=in:st=0:d={_f(fade)},afade=t=out:st={_f(max(seconds - fade, 0))}:d={_f(fade)}"
 
 
-def _live_audio(
-    level: float, seconds: float, edge: float, normalize: bool, loudness: dict
-) -> str:
+def _live_audio(level: float, seconds: float, edge: float, normalize: bool, loudness: dict) -> str:
     filters = [f"volume={_f(level)}"]
     if normalize:
         target = float(loudness.get("targetLufs", -14.0))
@@ -246,11 +244,7 @@ def _cover(conn: psycopg.Connection) -> str | None:
 
 
 def _validate(
-    plan: EditPlan,
-    montage: Montage,
-    items: dict[str, Item],
-    songs: dict[str, Song],
-    settings: dict,
+    plan: EditPlan, montage: Montage, items: dict[str, Item], songs: dict[str, Song], settings: dict
 ) -> None:
     issues: list[str] = []
     shots = [command for command in plan if command.get("type") == "shot"]
@@ -318,8 +312,7 @@ def _validate(
                 issues.append(f"item {item.item_id} has a transition without an overlap")
             if transition > max_transition:
                 issues.append(
-                    f"item {item.item_id} has a transition longer than "
-                    f"{max_transition:.2f} seconds"
+                    f"item {item.item_id} has a transition longer than {max_transition:.2f} seconds"
                 )
     for index, shot in enumerate(shots[:-1]):
         following = float(shots[index + 1]["seconds"])
@@ -331,9 +324,7 @@ def _validate(
         elif transition >= min(float(shot["seconds"]), following):
             issues.append(f"item {shot.get('itemId')} overlaps the next shot entirely")
     used_items = [str(shot.get("itemId")) for shot in shots]
-    photo_uses = Counter(
-        str(shot.get("itemId")) for shot in shots if shot.get("kind") == "photo"
-    )
+    photo_uses = Counter(str(shot.get("itemId")) for shot in shots if shot.get("kind") == "photo")
     for item_id, count in photo_uses.items():
         if count > 1:
             issues.append(f"photo {item_id} is used {count} times; a photo plays once")
@@ -360,9 +351,7 @@ def _validate(
                 by_group.setdefault(group, set()).add(item_id)
         for group, members in by_group.items():
             if len(members) > 1:
-                issues.append(
-                    f"duplicate group {group} is used by {', '.join(sorted(members))}"
-                )
+                issues.append(f"duplicate group {group} is used by {', '.join(sorted(members))}")
     required = set(montage.settings.get("requiredItemIds") or [])
     used = set(used_items)
     for item_id in required - used:
@@ -411,9 +400,7 @@ def _validate(
         raise RuntimeError("; ".join(issues))
 
 
-def _framed_size(
-    shot: ShotCommand, source_width: int, source_height: int
-) -> tuple[int, int]:
+def _framed_size(shot: ShotCommand, source_width: int, source_height: int) -> tuple[int, int]:
     framing = shot.get("framing")
     if not framing:
         return source_width, source_height
@@ -449,9 +436,7 @@ def _motion(shot: ShotCommand, settings: dict) -> str:
     return "zoom_in" if default == "auto" else default
 
 
-def _zoom(
-    motion: str, seconds: float, settings: dict, width: int, height: int
-) -> list[str]:
+def _zoom(motion: str, seconds: float, settings: dict, width: int, height: int) -> list[str]:
     photos = settings.get("photos") or {}
     zoom_percent = 15.0 if photos.get("zoomPct") is None else float(photos["zoomPct"])
     pan_percent = 0.0 if photos.get("panPct") is None else float(photos["panPct"])
@@ -471,8 +456,7 @@ def _zoom(
         x = "iw/2-(iw/zoom/2)"
     return [
         f"scale={width * ZOOM_SMOOTH}:{height * ZOOM_SMOOTH}",
-        f"zoompan=z='{zoom}':x='{x}':y='ih/2-(ih/zoom/2)'"
-        f":d=1:s={width}x{height}:fps={fps}",
+        f"zoompan=z='{zoom}':x='{x}':y='ih/2-(ih/zoom/2)':d=1:s={width}x{height}:fps={fps}",
     ]
 
 
@@ -516,9 +500,7 @@ def _video_graph(
     #     chain += ["setsar=1", f"fps={fps}"]
     #     return f"[0:v]{pre}{','.join(chain)}[v]"
 
-    fit_width, fit_height = _fit_size(
-        source_width, source_height, width, height, "contain"
-    )
+    fit_width, fit_height = _fit_size(source_width, source_height, width, height, "contain")
     front: list[str] = []
     if crop:
         front.append(crop)
@@ -528,9 +510,7 @@ def _video_graph(
     front.append("setsar=1")
 
     if background == "blur":
-        cover_width, cover_height = _fit_size(
-            full_width, full_height, width, height, "cover"
-        )
+        cover_width, cover_height = _fit_size(full_width, full_height, width, height, "cover")
         blur = 24.0 if frame.get("blurPx") is None else float(frame["blurPx"])
         blur = max(0.1, blur)
         back = [f"scale={cover_width}:{cover_height}", f"crop={width}:{height}"]
@@ -575,15 +555,25 @@ def _clip(
 
     if shot.get("kind") == "photo":
         picture = source
-        inputs = ["-loop", "1", "-framerate", str(output["fps"]), "-t", _f(seconds), "-i", str(source)]
+        inputs = [
+            "-loop",
+            "1",
+            "-framerate",
+            str(output["fps"]),
+            "-t",
+            _f(seconds),
+            "-i",
+            str(source),
+        ]
         inputs += ["-f", "lavfi", "-t", _f(seconds), "-i", "anullsrc=r=44100:cl=stereo"]
         audio_map, audio_filter = "1:a:0", None
     elif shot.get("kind") == "video":
         picture = source
         inputs = ["-ss", _f(start), "-t", _f(seconds), "-i", str(source)]
         if live > 0 and ffmpeg.has_audio(source):
-            audio_map, audio_filter = "0:a:0", _live_audio(
-                live * live_gain, seconds, declick, normalize, loudness
+            audio_map, audio_filter = (
+                "0:a:0",
+                _live_audio(live * live_gain, seconds, declick, normalize, loudness),
             )
         else:
             inputs += ["-f", "lavfi", "-t", _f(seconds), "-i", "anullsrc=r=44100:cl=stereo"]
@@ -595,10 +585,20 @@ def _clip(
         image = workdir / f"cover-{uuid.uuid4().hex}"
         storage.download(picture, image)
         picture = image
-        inputs = ["-loop", "1", "-framerate", str(output["fps"]), "-t", _f(seconds), "-i", str(image)]
+        inputs = [
+            "-loop",
+            "1",
+            "-framerate",
+            str(output["fps"]),
+            "-t",
+            _f(seconds),
+            "-i",
+            str(image),
+        ]
         inputs += ["-ss", _f(start), "-t", _f(seconds), "-i", str(source)]
-        audio_map, audio_filter = "1:a:0", _live_audio(
-            live * live_gain, seconds, declick, normalize, loudness
+        audio_map, audio_filter = (
+            "1:a:0",
+            _live_audio(live * live_gain, seconds, declick, normalize, loudness),
         )
 
     args = [
@@ -751,14 +751,10 @@ def _join_tree(
 
 
 def _concat(
-    clips: list[pathlib.Path],
-    shots: list[ShotCommand],
-    out: pathlib.Path,
-    settings: dict,
+    clips: list[pathlib.Path], shots: list[ShotCommand], out: pathlib.Path, settings: dict
 ) -> None:
     transitions = [
-        (transition_of(shots[index]), overlap(shots[index]))
-        for index in range(len(shots) - 1)
+        (transition_of(shots[index]), overlap(shots[index])) for index in range(len(shots) - 1)
     ]
     _join_tree(clips, transitions, out, settings)
 
@@ -767,9 +763,7 @@ TRIM_NOISE = "-50dB"
 TRIM_MIN_SECONDS = 0.1
 
 
-def _trim(
-    path: pathlib.Path, start: float, seconds: float
-) -> tuple[float, float]:
+def _trim(path: pathlib.Path, start: float, seconds: float) -> tuple[float, float]:
     result = ffmpeg.run(
         "-ss",
         _f(start),
@@ -1084,6 +1078,10 @@ def _store(
         (preview_id, "photo", "jpeg", poster, poster_width, poster_height, None),
     ]
     keys = [storage.media_key(str(media_id), fmt) for media_id, _, fmt, _, _, _, _ in files]
+    # Ролик занимает место в воспоминании один раз; повторная сборка перезаписывает те же файлы.
+    previous = conn.execute(
+        "select bytes from media_items where id = %s", (original_id,)
+    ).fetchone()
     try:
         for media_id, _, fmt, path, _, _, _ in files:
             key = storage.media_key(str(media_id), fmt)
@@ -1111,6 +1109,11 @@ def _store(
                     ),
                 )
             conn.execute("delete from movies where montage_id = %s", (montage.id,))
+            if previous is None:
+                conn.execute(
+                    "update projects set storage_used = storage_used + %s where id = %s",
+                    (final.stat().st_size, montage.project_id),
+                )
             conn.execute(
                 """
                 insert into movies (
@@ -1181,9 +1184,7 @@ def render(conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan) -> N
         base = workdir / "base.mp4"
         _concat(clips, shots, base, advance_settings)
         total = ffmpeg.duration(base) or timeline_length(shots)
-        music = _music(
-            plan, songs, total, workdir / "music.m4a", workdir, advance_settings
-        )
+        music = _music(plan, songs, total, workdir / "music.m4a", workdir, advance_settings)
         final = workdir / "final.mp4"
         _final(base, music, final, advance_settings, workdir)
         total = ffmpeg.duration(final) or total
@@ -1234,12 +1235,7 @@ if __name__ == "__main__":
         uuid.uuid4(),
         uuid.uuid4(),
         "sample",
-        {
-            "includeItemIds": ["p", "v"],
-            "requiredItemIds": [],
-            "targetSeconds": 0,
-            "musicIds": [],
-        },
+        {"includeItemIds": ["p", "v"], "requiredItemIds": [], "targetSeconds": 0, "musicIds": []},
     )
     settings = dict(advance.resolve(None))
     settings["cuts"]["photos"] = {"minDurationMs": 1000, "maxDurationMs": 5000}
@@ -1249,19 +1245,14 @@ if __name__ == "__main__":
         [sample_shot(photo, 0, 2), sample_shot(photo, 0, 2)]
     )
     assert checked([sample_shot(video, 0, 3), sample_shot(video, 10, 3)]) == ""
-    assert "overlapping pieces" in checked(
-        [sample_shot(video, 0, 3), sample_shot(video, 2, 3)]
-    )
+    assert "overlapping pieces" in checked([sample_shot(video, 0, 3), sample_shot(video, 2, 3)])
     assert "longer than 8.00 seconds" in checked([sample_shot(video, 0, 9)])
     assert "shorter than 1.00 seconds" in checked([sample_shot(video, 0, 0.5)])
 
     original_dimensions = ffmpeg.dimensions
     ffmpeg.dimensions = lambda _path: (1280, 720)
     try:
-        framed = {
-            **sample_shot(video, 0, 3),
-            "framing": {"x": 0.3, "y": 0, "w": 0.316, "h": 1},
-        }
+        framed = {**sample_shot(video, 0, 3), "framing": {"x": 0.3, "y": 0, "w": 0.316, "h": 1}}
         graph = _video_graph(framed, pathlib.Path("source"), 1080, 1920, settings, 3.0)
         assert "crop=iw*0.316" not in graph, graph
     finally:
