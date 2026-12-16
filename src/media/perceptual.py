@@ -1,11 +1,9 @@
-import datetime
 import pathlib
 
 # dHash: восемь строк по восемь сравнений соседних пикселей серой сетки 9×8.
 SIDE = 8
 
 DUPLICATE_BITS = 10
-DUPLICATE_SECONDS = 30.0
 
 
 def hash_of(path: pathlib.Path) -> str:
@@ -66,27 +64,11 @@ def groups(items: list[tuple[str, str, str | None]]) -> dict[str, str]:
 def _similar(
     first: tuple[str, str, str | None], second: tuple[str, str, str | None]
 ) -> bool:
-    _, first_hash, first_at = first
-    _, second_hash, second_at = second
+    _, first_hash, _ = first
+    _, second_hash, _ = second
     if not first_hash or not second_hash:
         return False
-    if distance(first_hash, second_hash) > DUPLICATE_BITS:
-        return False
-    if first_at and second_at:
-        left, right = _time(first_at), _time(second_at)
-        if left and right:
-            try:
-                return abs((left - right).total_seconds()) <= DUPLICATE_SECONDS
-            except TypeError:
-                return True
-    return True
-
-
-def _time(value: str) -> datetime.datetime | None:
-    try:
-        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
+    return distance(first_hash, second_hash) <= DUPLICATE_BITS
 
 
 if __name__ == "__main__":
