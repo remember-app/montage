@@ -268,12 +268,13 @@ def _original_meta(info: dict, kind: str, current: dict, fallback_at: str | None
 
 def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None = None) -> None:
     upload = conn.execute(
-        "select media_id, file->>'capturedAt' from uploads where id = %s", (ref,)
+        "select media_id, file->>'capturedAt', project_id, allow_duplicate from uploads where id = %s",
+        (ref,),
     ).fetchone()
     if upload is None or upload[0] is None:
         log.info("upload %s has no media, nothing to derive", ref)
         return
-    media_id, device_at = upload
+    media_id, device_at, project_id, allow_duplicate = upload
     row = conn.execute(
         "select kind, storage_key, meta, fingerprint from media_items where id = %s", (media_id,)
     ).fetchone()
@@ -308,10 +309,44 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None = None) -> N
         storage.download(storage_key, original)
         ffmpeg.refuse_playlists(original)
         info = probe.read(original, kind)
+        content_hash = stored_fingerprint or fingerprint.sha256_of(original)
+        # Первая обработка кадра: если такой файл уже есть в воспоминании, держим его
+        # в отдельном состоянии, пока владелец не решит оставить или ждёт чистка.
+        if (
+            owner_kind == "item"
+            and not stored_fingerprint
+            and not allow_duplicate
+            and project_id is not None
+        ):
+            with conn.transaction():
+                # Одинаковые файлы могут обрабатываться одновременно: решаем по одному на проект.
+                conn.execute(
+                    "select pg_advisory_xact_lock(hashtext(%s))",
+                    (str(project_id),),
+                )
+                duplicate = conn.execute(
+                    """
+                    select 1
+                    from project_items existing
+                    join media_items media on media.id = existing.original_id
+                    where existing.project_id = %s
+                      and media.fingerprint = %s
+                      and existing.id <> %s
+                    limit 1
+                    """,
+                    (project_id, content_hash, owner_id),
+                ).fetchone()
+                if duplicate is not None:
+                    conn.execute(
+                        "update uploads set status = 'duplicate', updated_at = now() where id = %s",
+                        (ref,),
+                    )
+                    conn.execute("delete from project_items where id = %s", (owner_id,))
+                    log.info("upload %s repeats a frame already in project %s", ref, project_id)
+                    return
         derivatives = _files(original, work, media_id, kind)
         middle = work / "preview-middle.jpg"
         perceptual_hash = perceptual.hash_of(middle) if middle.exists() else None
-        content_hash = stored_fingerprint or fingerprint.sha256_of(original)
         meta = _original_meta(info, kind, current_meta or {}, device_at)
 
         for derivative in derivatives:

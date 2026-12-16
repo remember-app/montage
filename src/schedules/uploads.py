@@ -34,3 +34,51 @@ def cleanup(conn: psycopg.Connection) -> int:
     if rows:
         log.info("closed %s abandoned uploads", len(rows))
     return len(rows)
+
+
+def purge_duplicates(conn: psycopg.Connection) -> int:
+    rows = conn.execute(
+        """
+        select id, project_id, uploaded_by, (file->>'bytes')::bigint
+        from uploads
+        where status = 'duplicate'
+          and updated_at < now() - make_interval(secs => %s)
+        """,
+        (config.duplicate_stale_seconds(),),
+    ).fetchall()
+    purged = 0
+    for upload_id, project_id, user_id, size in rows:
+        keys: list[str] = []
+        with conn.transaction():
+            # Загрузку могли принять, пока планировщик добирался до неё.
+            deleted = conn.execute(
+                "delete from uploads where id = %s and status = 'duplicate' returning media_id",
+                (upload_id,),
+            ).fetchone()
+            if deleted is None:
+                continue
+            media_id = deleted[0]
+            if media_id is not None:
+                keys = [
+                    key
+                    for (key,) in conn.execute(
+                        "select storage_key from media_items where id = %s", (media_id,)
+                    ).fetchall()
+                ]
+                conn.execute("delete from media_items where id = %s", (media_id,))
+            if project_id is not None:
+                conn.execute(
+                    "update projects set storage_used = greatest(0, storage_used - %s) where id = %s",
+                    (size, project_id),
+                )
+            else:
+                conn.execute(
+                    "update users set storage_used = greatest(0, storage_used - %s) where id = %s",
+                    (size, user_id),
+                )
+        for key in keys:
+            storage.delete(key)
+        purged += 1
+    if purged:
+        log.info("removed %s duplicate uploads", purged)
+    return purged

@@ -61,6 +61,10 @@ def upload_stale_seconds() -> int:
     return positive("UPLOAD_STALE_SECONDS", 24 * 3600)
 
 
+def duplicate_stale_seconds() -> int:
+    return positive("DUPLICATE_STALE_SECONDS", 24 * 3600)
+
+
 def audio_cover_media_id() -> str | None:
     return env("AUDIO_COVER_MEDIA_ID")
 
