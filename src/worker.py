@@ -11,11 +11,11 @@ import psycopg
 from src import config
 from src.integrations import charges
 from src.integrations.db import connect
-from src.jobs import analysis, derive, montage
+from src.jobs import analysis, derive, generation, montage
 from src.schedules import SCHEDULES
 
 # ponytail: analysis and montage fail fast until the provider's multimodal timeout is sorted.
-MAX_ATTEMPTS = {"media_derive": 3, "media_analysis": 1, "montage": 1}
+MAX_ATTEMPTS = {"media_derive": 3, "media_analysis": 1, "montage": 1, "song_generation": 1}
 BACKOFF_SECONDS = 30
 IDLE_POLL_SECONDS = 30
 HEARTBEAT_SECONDS = 30
@@ -23,7 +23,12 @@ STALE_SECONDS = 300
 GRACE_SECONDS = 20
 MAINTENANCE_SECONDS = 5
 
-HANDLERS = {"media_derive": derive.run, "media_analysis": analysis.run, "montage": montage.run}
+HANDLERS = {
+    "media_derive": derive.run,
+    "media_analysis": analysis.run,
+    "montage": montage.run,
+    "song_generation": generation.run,
+}
 
 log = logging.getLogger("worker")
 
@@ -108,6 +113,8 @@ def give_up(conn: psycopg.Connection, kind: str, ref) -> None:
         derive.give_up(conn, ref)
     elif kind == "montage":
         montage.give_up(conn, ref)
+    elif kind == "song_generation":
+        generation.give_up(conn, ref)
 
 
 def hand_back(conn: psycopg.Connection, job_id: int, kind: str) -> None:

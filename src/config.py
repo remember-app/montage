@@ -81,6 +81,10 @@ def openrouter_model() -> str:
     return env("OPENROUTER_MODEL") or "qwen/qwen3.8-omni-flash"
 
 
+def music_model() -> str:
+    return env("OPENROUTER_MUSIC_MODEL") or "google/lyria-4"
+
+
 def openrouter_endpoint() -> str:
     return env("OPENROUTER_ENDPOINT") or "https://openrouter.ai/api/v1/chat/completions"
 
