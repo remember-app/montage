@@ -1,12 +1,14 @@
-"""Сквозная проверка harness: контекст, инструменты, цикл и план — без реального ИИ."""
+"""Сквозная проверка harness без реального ИИ: замысел → монтажный лист."""
 
-from src.harness import agent, policies
+from src.harness import policies
 from src.harness.tools import registry
 from src.harness.tools.context import make
+from src.harness.tools.brief_set import run as brief_set
 from src.harness.tools.plan_update import run as plan_update
 from src.integrations import ai
 from src.movie import editor
 from src.movie.preparation import Order, ShotRow
+from src.prompts.harness import directing, editing
 
 
 class Result:
@@ -52,11 +54,6 @@ order = Order(
     [shot("a")],
     [],
 )
-conn = Conn()
-context = make(conn, "montage", 0, policies.LOW, order)
-specs = registry.specs(context)
-assert tuple(specs) == policies.LOW.tools
-
 commands = [
     {
         "type": "shot",
@@ -73,35 +70,23 @@ commands = [
         "role": "action",
     }
 ]
+brief = {"story": "arc", "moments": [{"itemId": "a", "note": "opening"}]}
 
+conn = Conn()
+director = make(conn, "montage", 0, policies.LOW, order)
+assert tuple(registry.specs(director, directing.TOOLS)) == directing.TOOLS
+stored = brief_set(director, ai.ToolCall("c1", "brief_set", {"brief": brief}))
+assert not stored.is_error and director.brief == brief
 
-def execute(call: ai.ToolCall) -> ai.ToolResult:
-    assert call.name == "plan_update", call.name
-    return plan_update(context, call)
-
-
-def reply(text: str = "", calls=(), interaction: str = "i") -> ai.Reply:
-    return ai.Reply(text, None, interaction, tuple(calls))
-
-
-first = reply(calls=(ai.ToolCall("c1", "plan_update", {"commands": commands}),), interaction="i1")
-script = [reply("done", interaction="i2")]
-
-
-def send(prompt: str, results: tuple, previous: str | None) -> ai.Reply:
-    return script.pop(0)
-
-
+editor_context = make(conn, "montage", 0, policies.LOW, order, role="editor")
+editor_context.brief = brief
+assert tuple(registry.specs(editor_context, editing.TOOLS)) == editing.TOOLS
 original = editor.validate
 editor.validate = lambda *_args, **_kwargs: None
 try:
-    summary = agent._loop(policies.LOW, first, send, execute, lambda: bool(context.versions))
+    planned = plan_update(editor_context, ai.ToolCall("c2", "plan_update", {"commands": commands}))
 finally:
     editor.validate = original
-
-assert summary == "done"
-assert context.versions == [commands]
-agent._journal(conn, "montage", summary, context.versions[-1])
-assert len(conn.rows) == 2, "one plan write and one journal write"
-assert "journal" in conn.rows[-1][0]
+assert not planned.is_error and editor_context.versions == [commands]
+assert len(conn.rows) == 2, "one brief write and one plan write"
 print("ok")

@@ -4,7 +4,7 @@ import uuid
 
 import psycopg
 
-from src.harness import agent as harness
+from src.harness import director, editing as editor_agent
 from src.integrations import charges
 from src.movie import advance, editor, notify, preparation, rhythm, speech
 
@@ -60,8 +60,12 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
     conn.execute("update montages set status = 'processing', error = null where id = %s", (ref,))
     log.info("montage %s level: %s", ref, level)
 
+    if not manifest.get("brief"):
+        director.run(conn, ref, level, job_id)
+        manifest = _manifest(conn, ref)
+
     if not ((manifest.get("editingParams") or {}).get("commands")):
-        harness.run(conn, ref, level, job_id)
+        editor_agent.run(conn, ref, level, job_id)
         manifest = _manifest(conn, ref)
 
     editing = manifest.get("editingParams") or {}

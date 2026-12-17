@@ -17,13 +17,23 @@ def run(context: ToolContext, call: ToolCall) -> ToolResult:
         return _error(call, "itemIds must be a non-empty array of strings")
     if len(ids) > context.policy.max_get_shots_batch:
         return _error(call, f"at most {context.policy.max_get_shots_batch} ids per call")
-    shots, missing = [], []
+    brief_items = None
+    if context.role == "editor" and context.brief is not None:
+        brief_items = {
+            str(moment.get("itemId")) for moment in context.brief.get("moments") or []
+        }
+    shots, missing, refused = [], [], []
     for item_id in ids:
+        if brief_items is not None and item_id not in brief_items:
+            refused.append(item_id)
+            continue
         shot = context.shots.get(item_id)
         if shot is None:
             missing.append(item_id)
             continue
         shots.append(_detail(shot))
+    if refused:
+        return _error(call, f"items not in the director's brief: {', '.join(refused)}")
     return ToolResult(
         call.id,
         json.dumps({"ok": True, "shots": shots, "missing": missing}, ensure_ascii=False),
@@ -146,4 +156,11 @@ if __name__ == "__main__":
     context = dataclasses.replace(context, policy=capped)
     refused = run(context, ToolCall("c2", "get_shots", {"itemIds": ["a", "b"]}))
     assert refused.is_error
+    editor = dataclasses.replace(
+        context, policy=LOW, role="editor", brief={"moments": [{"itemId": "a"}]}
+    )
+    allowed = run(editor, ToolCall("c3", "get_shots", {"itemIds": ["a"]}))
+    assert json.loads(allowed.text)["ok"]
+    outside = run(editor, ToolCall("c4", "get_shots", {"itemIds": ["b"]}))
+    assert outside.is_error and "not in the director's brief" in json.loads(outside.text)["error"]
     print("ok")

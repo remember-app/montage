@@ -1,6 +1,6 @@
 from typing import Callable
 
-from src.harness.tools import get_shots, plan_update
+from src.harness.tools import brief_set, get_shots, plan_update
 from src.harness.tools.context import ToolContext
 from src.integrations.ai import Tool, ToolCall, ToolResult
 
@@ -72,8 +72,45 @@ MUSIC_COMMAND = {
 }
 
 
+BRIEF = {
+    "type": "object",
+    "properties": {
+        "story": {"type": "string"},
+        "moments": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "itemId": {"type": "string"},
+                    "note": {"type": "string"},
+                    "sourceStartSeconds": {"type": "number"},
+                    "seconds": {"type": "number"},
+                },
+                "required": ["itemId"],
+                "additionalProperties": False,
+            },
+        },
+        "music": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "mediaId": {"type": "string"},
+                    "note": {"type": "string"},
+                },
+                "required": ["mediaId"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["story", "moments"],
+    "additionalProperties": False,
+}
+
+
 def specs(
-    context: ToolContext,
+    context: ToolContext, names: tuple[str, ...] | None = None
 ) -> dict[str, tuple[Tool, Callable[[ToolContext, ToolCall], ToolResult]]]:
     max_batch = context.policy.max_get_shots_batch
     all_specs = {
@@ -117,5 +154,21 @@ def specs(
             ),
             plan_update.run,
         ),
+        "brief_set": (
+            Tool(
+                "brief_set",
+                "Store the director's brief: the story, the ordered moments chosen for the "
+                "film and the music notes. Validates and stores it only when valid; "
+                "returns the version or the errors.",
+                {
+                    "type": "object",
+                    "properties": {"brief": BRIEF},
+                    "required": ["brief"],
+                    "additionalProperties": False,
+                },
+            ),
+            brief_set.run,
+        ),
     }
-    return {name: all_specs[name] for name in context.policy.tools if name in all_specs}
+    chosen = context.policy.tools if names is None else names
+    return {name: all_specs[name] for name in chosen if name in all_specs}

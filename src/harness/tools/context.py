@@ -17,10 +17,17 @@ class ToolContext:
     shots: dict[str, ShotRow]
     songs: dict[str, SongRow]
     versions: list[list] = dataclasses.field(default_factory=list)
+    brief: dict | None = None
+    role: str = "director"
 
 
 def make(
-    conn: psycopg.Connection, montage_id: uuid.UUID, job_id: int, policy: LevelPolicy, order: Order
+    conn: psycopg.Connection,
+    montage_id: uuid.UUID,
+    job_id: int,
+    policy: LevelPolicy,
+    order: Order,
+    role: str = "director",
 ) -> ToolContext:
     return ToolContext(
         conn,
@@ -30,4 +37,5 @@ def make(
         order,
         {shot.item_id: shot for shot in order.shots},
         {song.media_id: song for song in order.music},
+        role=role,
     )
