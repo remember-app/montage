@@ -1,23 +1,18 @@
 """Сессия монтажёра: превращает замысел режиссёра в монтажный лист."""
 
-import json
 import logging
 import uuid
 
 import psycopg
 
-from src import config
 from src.harness import context as harness_context
-from src.harness import loop, policies
+from src.harness import policies, session
 from src.harness.tools import registry
 from src.harness.tools.context import make as make_tool_context
-from src.integrations import ai, ai_sessions
 from src.integrations.ai import messages as ai_messages
 from src.prompts.harness import editing as prompt
 
 log = logging.getLogger("harness.editing")
-
-TEMPERATURE = 1.0
 
 
 def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int) -> None:
@@ -29,66 +24,25 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
     )
     tools_context.brief = brief
     specs = registry.specs(tools_context, prompt.TOOLS)
-    tools = tuple(spec[0] for spec in specs.values())
-    history = [
+    messages = [
         ai_messages.system(prompt.SYSTEM),
         ai_messages.user(prompt.render(built.data, brief, policy, built.order.advance_settings)),
     ]
-    first, session_id = ai_sessions.turn(
+    summary = session.run(
         conn,
-        operation="text",
-        messages=history,
-        tools=tools,
-        stream=config.ai_stream(),
-        cache_id=job_id,
-        temperature=TEMPERATURE,
-        job_id=job_id,
-    )
-
-    def send(reply: ai.Reply, results: tuple, message: str) -> ai.Reply:
-        nonlocal session_id
-        history.append(ai_messages.assistant(reply))
-        for call, result in results:
-            history.extend(ai_messages.tool_messages(call, result))
-        if message:
-            history.append(ai_messages.user(message))
-        reply, session_id = ai_sessions.turn(
-            conn,
-            operation="text",
-            messages=history,
-            tools=tools,
-            session_id=session_id,
-            stream=config.ai_stream(),
-            cache_id=job_id,
-            temperature=TEMPERATURE,
-            job_id=job_id,
-        )
-        return reply
-
-    def execute(call: ai.ToolCall) -> ai.ToolResult:
-        spec = specs.get(call.name)
-        if spec is None:
-            return ai.ToolResult(
-                call.id,
-                json.dumps({"ok": False, "error": f"unknown tool {call.name}"}),
-                is_error=True,
-                name=call.name,
-            )
-        return spec[1](tools_context, call)
-
-    def ready() -> str | None:
-        if tools_context.versions:
-            return None
-        return "The edit plan is missing. Call plan_update with the complete plan before finishing."
-
-    summary = loop.run(
-        policy.max_turns,
-        policy.max_tool_calls,
-        first,
-        send,
-        execute,
-        ready,
-        "Call plan_update now with the best complete plan you can; do not call anything else.",
+        job_id,
+        policy,
+        messages=messages,
+        specs=specs,
+        context=tools_context,
+        ready=lambda: (
+            None
+            if tools_context.versions
+            else "The edit plan is missing. Call plan_update with the complete plan before "
+            "finishing."
+        ),
+        finish_hint="Call plan_update now with the best complete plan you can; do not call "
+        "anything else.",
     )
     log.info(
         "montage %s edited by the agent: %s plan versions, %d shots",

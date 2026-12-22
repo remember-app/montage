@@ -286,6 +286,7 @@ def _durations(conn: psycopg.Connection, plan: EditPlan) -> dict[str, float | No
 def _store(
     conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan, summary: dict
 ) -> EditPlan:
+    shots = [command for command in plan if command.get("type") == "shot"]
     landed = conn.execute(
         """
         update montages
@@ -296,7 +297,7 @@ def _store(
             )
         where id = %s
         """,
-        (json.dumps(plan), Jsonb(summary), montage_id),
+        (json.dumps(shots), Jsonb(summary), montage_id),
     ).rowcount
     if not landed:
         raise RuntimeError(f"montage {montage_id} went away while cutting to the beat")

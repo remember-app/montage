@@ -1,12 +1,17 @@
 """Замысел режиссёра: что показать, в каком порядке и зачем, без деталей монтажа."""
 
 MAX_NOTE = 500
+FIELDS = {"story", "moments"}
+MOMENT_FIELDS = {"itemId", "note", "sourceStartSeconds", "seconds"}
 
 
 def validate(brief, order) -> None:
     if not isinstance(brief, dict):
         raise RuntimeError("the brief must be an object")
     issues: list[str] = []
+    unknown = sorted(set(brief) - FIELDS)
+    if unknown:
+        issues.append(f"unknown brief fields: {', '.join(unknown)}")
     story = brief.get("story")
     if not isinstance(story, str) or not story.strip():
         issues.append("story must be a non-empty string")
@@ -22,6 +27,9 @@ def validate(brief, order) -> None:
             if not isinstance(moment, dict):
                 issues.append(f"moment {index} is not an object")
                 continue
+            extra = sorted(set(moment) - MOMENT_FIELDS)
+            if extra:
+                issues.append(f"moment {index} has unknown fields: {', '.join(extra)}")
             item_id = str(moment.get("itemId"))
             shot = shots.get(item_id)
             if shot is None:
@@ -52,22 +60,6 @@ def validate(brief, order) -> None:
             used.add(item_id)
         for item_id in sorted(required - used):
             issues.append(f"required item {item_id} is missing from the moments")
-    music = brief.get("music")
-    if music is not None:
-        if not isinstance(music, list):
-            issues.append("music must be an array")
-        else:
-            songs = {song.media_id for song in order.music}
-            for index, choice in enumerate(music):
-                if not isinstance(choice, dict):
-                    issues.append(f"music {index} is not an object")
-                    continue
-                media_id = str(choice.get("mediaId"))
-                if media_id not in songs:
-                    issues.append(f"music {index}: song {media_id} is not in this project")
-                note = choice.get("note")
-                if note is not None and (not isinstance(note, str) or len(note) > MAX_NOTE):
-                    issues.append(f"music {index}: song {media_id} has a bad note")
     if issues:
         raise RuntimeError("; ".join(issues))
 
@@ -81,7 +73,7 @@ def _number(value, minimum: float) -> bool:
 
 
 if __name__ == "__main__":
-    from src.movie.preparation import Order, ShotRow, SongRow
+    from src.movie.preparation import Order, ShotRow
 
     def shot(item: str, kind: str = "video", duration: float | None = 10.0) -> ShotRow:
         return ShotRow(
@@ -93,7 +85,7 @@ if __name__ == "__main__":
         {"requiredItemIds": ["a"]},
         {},
         [shot("a"), shot("p", "photo", None), shot("v")],
-        [SongRow("s1", "song-1", "Track", "Artist", 30.0, None, "key", "m4a")],
+        [],
     )
     good = {
         "story": "An evening in one arc.",
@@ -102,7 +94,6 @@ if __name__ == "__main__":
             {"itemId": "p", "note": "the faces"},
             {"itemId": "v"},
         ],
-        "music": [{"mediaId": "song-1", "note": "one track throughout"}],
     }
     validate(good, order)
     try:
@@ -112,13 +103,26 @@ if __name__ == "__main__":
     else:
         raise AssertionError("a missing required item must be refused")
     try:
-        validate({**good, "moments": [good["moments"][1], good["moments"][1], good["moments"][2]]}, order)
+        validate(
+            {**good, "moments": [good["moments"][1], good["moments"][1], good["moments"][2]]},
+            order,
+        )
     except RuntimeError as exc:
         assert "chosen more than once" in str(exc)
     else:
         raise AssertionError("a repeated photo must be refused")
     try:
-        validate({**good, "moments": [{**good["moments"][1], "seconds": 2}, good["moments"][0], good["moments"][2]]}, order)
+        validate(
+            {
+                **good,
+                "moments": [
+                    {**good["moments"][1], "seconds": 2},
+                    good["moments"][0],
+                    good["moments"][2],
+                ],
+            },
+            order,
+        )
     except RuntimeError as exc:
         assert "no timing hints" in str(exc)
     else:
@@ -126,7 +130,7 @@ if __name__ == "__main__":
     try:
         validate({**good, "music": [{"mediaId": "nope"}]}, order)
     except RuntimeError as exc:
-        assert "not in this project" in str(exc)
+        assert "unknown brief fields: music" in str(exc)
     else:
-        raise AssertionError("a foreign song must be refused")
+        raise AssertionError("music belongs to the music supervisor, not the brief")
     print("ok")

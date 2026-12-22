@@ -9,6 +9,8 @@ def run(context: ToolContext, call: ToolCall) -> ToolResult:
     commands = call.arguments.get("commands")
     if not isinstance(commands, list) or not commands:
         return _error(call, "commands must be a non-empty array")
+    if any(not isinstance(command, dict) or command.get("type") != "shot" for command in commands):
+        return _error(call, "the edit plan takes shot commands only")
     if len(context.versions) >= context.policy.max_plan_versions:
         return _error(
             call,
@@ -118,4 +120,13 @@ if __name__ == "__main__":
     refused = run(failing, ToolCall("c2", "plan_update", {"commands": commands}))
     assert refused.is_error
     assert "not in this project" in json.loads(refused.text)["errors"][0]
+    music = run(
+        context,
+        ToolCall(
+            "c3",
+            "plan_update",
+            {"commands": [{**commands[0], "type": "music"}]},
+        ),
+    )
+    assert music.is_error and "shot commands only" in json.loads(music.text)["error"]
     print("ok")

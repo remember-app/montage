@@ -4,7 +4,9 @@ import uuid
 
 import psycopg
 
-from src.harness import director, editing as editor_agent
+from src.harness import director
+from src.harness import editing as editor_agent
+from src.harness import music as music_agent
 from src.integrations import charges
 from src.movie import advance, editor, notify, preparation, rhythm, speech
 
@@ -68,8 +70,18 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
         editor_agent.run(conn, ref, level, job_id)
         manifest = _manifest(conn, ref)
 
+    if manifest.get("musicParams") is None:
+        music_agent.run(conn, ref, level, job_id)
+        manifest = _manifest(conn, ref)
+
     editing = manifest.get("editingParams") or {}
-    commands = editing.get("commands") or []
+    shots = [
+        command
+        for command in editing.get("commands") or []
+        if isinstance(command, dict) and command.get("type") == "shot"
+    ]
+    cues = (manifest.get("musicParams") or {}).get("cues") or []
+    commands = [*shots, *cues]
     if not commands:
         raise RuntimeError("montage has no editing plan")
     if not editing.get("speech"):

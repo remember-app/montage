@@ -2,13 +2,13 @@
 
 from src.harness import policies
 from src.harness.tools import registry
-from src.harness.tools.context import make
 from src.harness.tools.brief_set import run as brief_set
+from src.harness.tools.context import make
 from src.harness.tools.plan_update import run as plan_update
 from src.integrations import ai
 from src.movie import editor
 from src.movie.preparation import Order, ShotRow
-from src.prompts.harness import directing, editing
+from src.prompts.harness import directing, editing, music
 
 
 class Result:
@@ -88,5 +88,7 @@ try:
 finally:
     editor.validate = original
 assert not planned.is_error and editor_context.versions == [commands]
+music_context = make(conn, "montage", 0, policies.LOW, order, role="music")
+assert tuple(registry.specs(music_context, music.TOOLS)) == music.TOOLS
 assert len(conn.rows) == 2, "one brief write and one plan write"
 print("ok")

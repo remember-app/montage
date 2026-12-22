@@ -216,7 +216,13 @@ def _items(conn: psycopg.Connection, item_ids: list[str]) -> dict[str, Item]:
 
 
 def _songs(conn: psycopg.Connection, media_ids: list[str]) -> dict[str, Song]:
-    if not media_ids:
+    ids = []
+    for media_id in media_ids:
+        try:
+            ids.append(uuid.UUID(str(media_id)))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
         return {}
     rows = conn.execute(
         """
@@ -225,7 +231,7 @@ def _songs(conn: psycopg.Connection, media_ids: list[str]) -> dict[str, Song]:
         from songs s join media_items m on m.id = s.original_id
         where s.original_id = any(%s)
         """,
-        ([uuid.UUID(media_id) for media_id in media_ids],),
+        (ids,),
     ).fetchall()
     return {
         str(media_id): Song(str(media_id), key, duration, analysis)
@@ -371,7 +377,7 @@ def _validate(
         if song is None:
             issues.append(f"song {cue.get('mediaId')} is not in this project")
             continue
-        if pool and song.media_id not in pool:
+        if song.media_id not in pool:
             issues.append(f"song {song.media_id} is not among the chosen tracks")
         seconds = float(cue.get("seconds") or 0)
         start = float(cue.get("sourceStartSeconds") or 0)
@@ -1153,6 +1159,27 @@ def validate(conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan) ->
     _validate(plan, montage, items, songs, settings)
 
 
+def validate_music(conn: psycopg.Connection, montage_id: uuid.UUID, cues: EditPlan) -> None:
+    montage = _load(conn, montage_id)
+    row = conn.execute(
+        "select manifest -> 'editingParams' -> 'commands' from montages where id = %s",
+        (montage_id,),
+    ).fetchone()
+    commands = row[0] if row and isinstance(row[0], list) else []
+    shots = [
+        command
+        for command in commands
+        if isinstance(command, dict) and command.get("type") == "shot"
+    ]
+    if not shots:
+        raise RuntimeError("the picture plan is missing")
+    plan: EditPlan = [*shots, *cues]
+    items = _items(conn, [str(shot.get("itemId")) for shot in shots])
+    songs = _songs(conn, [str(cue.get("mediaId")) for cue in cues])
+    settings = advance.resolve(montage.settings.get("advanceSettings"))
+    _validate(plan, montage, items, songs, settings)
+
+
 def render(conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan) -> None:
     montage = _load(conn, montage_id)
     shots = [command for command in plan if command.get("type") == "shot"]
@@ -1248,6 +1275,48 @@ if __name__ == "__main__":
     assert "overlapping pieces" in checked([sample_shot(video, 0, 3), sample_shot(video, 2, 3)])
     assert "longer than 8.00 seconds" in checked([sample_shot(video, 0, 9)])
     assert "shorter than 1.00 seconds" in checked([sample_shot(video, 0, 0.5)])
+
+    music_montage = Montage(
+        uuid.uuid4(),
+        uuid.uuid4(),
+        uuid.uuid4(),
+        "sample",
+        {
+            "includeItemIds": ["p", "v"],
+            "requiredItemIds": [],
+            "targetSeconds": 0,
+            "musicIds": ["sm"],
+        },
+    )
+    song = Song("sm", "key", 10.0, None)
+    base = [sample_shot(video, 0, 3), sample_shot(video, 10, 3)]
+    cue: EditPlan = [
+        {
+            "type": "music",
+            "songId": "sm",
+            "mediaId": "sm",
+            "sourceStartSeconds": 0.0,
+            "seconds": 3.0,
+            "atSeconds": 0.0,
+            "gain": 1.0,
+            "fadeInSeconds": 0.5,
+            "fadeOutSeconds": 0.5,
+        }
+    ]
+    _validate([*base, *cue], music_montage, items, {"sm": song}, settings)
+    try:
+        _validate([*base, *cue], montage, items, {"sm": song}, settings)
+    except RuntimeError as exc:
+        assert "not among the chosen tracks" in str(exc)
+    else:
+        raise AssertionError("a song outside the chosen tracks must be refused")
+    late: EditPlan = [{**cue[0], "atSeconds": 5.0}]
+    try:
+        _validate([*base, *late], music_montage, items, {"sm": song}, settings)
+    except RuntimeError as exc:
+        assert "plays past the movie" in str(exc)
+    else:
+        raise AssertionError("a cue past the end of the film must be refused")
 
     original_dimensions = ffmpeg.dimensions
     ffmpeg.dimensions = lambda _path: (1280, 720)

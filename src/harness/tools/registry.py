@@ -1,6 +1,15 @@
 from typing import Callable
 
-from src.harness.tools import brief_set, get_shots, plan_update
+from src.harness.tools import (
+    brief_set,
+    get_analysis,
+    get_shots,
+    get_song_analysis,
+    music_set,
+    plan_update,
+    previous_montages,
+    similar_items,
+)
 from src.harness.tools.context import ToolContext
 from src.integrations.ai import Tool, ToolCall, ToolResult
 
@@ -91,18 +100,6 @@ BRIEF = {
                 "additionalProperties": False,
             },
         },
-        "music": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "mediaId": {"type": "string"},
-                    "note": {"type": "string"},
-                },
-                "required": ["mediaId"],
-                "additionalProperties": False,
-            },
-        },
     },
     "required": ["story", "moments"],
     "additionalProperties": False,
@@ -110,14 +107,13 @@ BRIEF = {
 
 
 def specs(
-    context: ToolContext, names: tuple[str, ...] | None = None
+    context: ToolContext, names: tuple[str, ...]
 ) -> dict[str, tuple[Tool, Callable[[ToolContext, ToolCall], ToolResult]]]:
-    max_batch = context.policy.max_get_shots_batch
     all_specs = {
         "get_shots": (
             Tool(
                 "get_shots",
-                f"Full analysis for a batch of shots, at most {max_batch} per call.",
+                f"Descriptions for a batch of shots, at most {get_shots.BATCH_LIMIT} per call.",
                 {
                     "type": "object",
                     "properties": {
@@ -125,7 +121,7 @@ def specs(
                             "type": "array",
                             "items": {"type": "string"},
                             "minItems": 1,
-                            "maxItems": max_batch,
+                            "maxItems": get_shots.BATCH_LIMIT,
                         }
                     },
                     "required": ["itemIds"],
@@ -133,6 +129,61 @@ def specs(
                 },
             ),
             get_shots.run,
+        ),
+        "get_analysis": (
+            Tool(
+                "get_analysis",
+                "The complete analysis of one shot: description, tags, frames, sounds, words, "
+                "uploader comment and labels, without truncation.",
+                {
+                    "type": "object",
+                    "properties": {"itemId": {"type": "string"}},
+                    "required": ["itemId"],
+                    "additionalProperties": False,
+                },
+            ),
+            get_analysis.run,
+        ),
+        "similar_items": (
+            Tool(
+                "similar_items",
+                "Groups the shots of the order that look nearly the same by perceptual hash, "
+                "so near-identical photos and videos can be told apart.",
+                {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            ),
+            similar_items.run,
+        ),
+        "previous_montages": (
+            Tool(
+                "previous_montages",
+                "Earlier montages of this memory. Without montageId, lists them with their "
+                "story, used item ids, chosen songs and length. With montageId, returns that "
+                "montage's manifest: config, brief, shot plan, music cues and journal.",
+                {
+                    "type": "object",
+                    "properties": {"montageId": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            ),
+            previous_montages.run,
+        ),
+        "get_song_analysis": (
+            Tool(
+                "get_song_analysis",
+                "The complete analysis of one song from the music block: description, score, "
+                "tags, musical sections and transcribed words, without truncation.",
+                {
+                    "type": "object",
+                    "properties": {"mediaId": {"type": "string"}},
+                    "required": ["mediaId"],
+                    "additionalProperties": False,
+                },
+            ),
+            get_song_analysis.run,
         ),
         "plan_update": (
             Tool(
@@ -144,7 +195,7 @@ def specs(
                     "properties": {
                         "commands": {
                             "type": "array",
-                            "items": {"anyOf": [SHOT_COMMAND, MUSIC_COMMAND]},
+                            "items": SHOT_COMMAND,
                             "minItems": 1,
                         }
                     },
@@ -154,12 +205,31 @@ def specs(
             ),
             plan_update.run,
         ),
+        "music_set": (
+            Tool(
+                "music_set",
+                "Replace the whole music plan. Validates the cues against the finished "
+                "picture and stores them only when valid; returns the version or the errors.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "cues": {
+                            "type": "array",
+                            "items": MUSIC_COMMAND,
+                        }
+                    },
+                    "required": ["cues"],
+                    "additionalProperties": False,
+                },
+            ),
+            music_set.run,
+        ),
         "brief_set": (
             Tool(
                 "brief_set",
-                "Store the director's brief: the story, the ordered moments chosen for the "
-                "film and the music notes. Validates and stores it only when valid; "
-                "returns the version or the errors.",
+                "Store the director's brief: the story and the ordered moments chosen for the "
+                "film. Validates and stores it only when valid; returns the version or the "
+                "errors.",
                 {
                     "type": "object",
                     "properties": {"brief": BRIEF},
@@ -170,5 +240,4 @@ def specs(
             brief_set.run,
         ),
     }
-    chosen = context.policy.tools if names is None else names
-    return {name: all_specs[name] for name in chosen if name in all_specs}
+    return {name: all_specs[name] for name in names if name in all_specs}

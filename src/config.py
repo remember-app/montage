@@ -100,3 +100,7 @@ def ai_timeout_seconds() -> int:
 def ai_stream() -> bool:
     value = env("AI_STREAM")
     return value is None or value.lower() not in ("0", "false", "no")
+
+
+def ai_context_tokens() -> int:
+    return positive("AI_CONTEXT_TOKENS", 1000000)

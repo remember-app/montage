@@ -1,4 +1,4 @@
-"""Бюджеты и наборы инструментов по уровням монтажа."""
+"""Бюджеты уровней монтажа."""
 
 import dataclasses
 
@@ -9,9 +9,7 @@ class LevelPolicy:
     max_turns: int
     max_tool_calls: int
     max_shots: int
-    max_get_shots_batch: int
     max_plan_versions: int
-    tools: tuple[str, ...]
 
 
 # max_shots must match LEVEL_MAX_SHOTS in projects/api/src/services/montage/limits.ts.
@@ -20,9 +18,7 @@ LOW = LevelPolicy(
     max_turns=10,
     max_tool_calls=12,
     max_shots=60,
-    max_get_shots_batch=8,
     max_plan_versions=4,
-    tools=("get_shots", "plan_update"),
 )
 
 MEDIUM = LevelPolicy(
@@ -30,9 +26,7 @@ MEDIUM = LevelPolicy(
     max_turns=20,
     max_tool_calls=32,
     max_shots=150,
-    max_get_shots_batch=12,
     max_plan_versions=6,
-    tools=("get_shots", "plan_update"),
 )
 
 HIGH = LevelPolicy(
@@ -40,9 +34,7 @@ HIGH = LevelPolicy(
     max_turns=40,
     max_tool_calls=80,
     max_shots=400,
-    max_get_shots_batch=24,
     max_plan_versions=10,
-    tools=("get_shots", "plan_update"),
 )
 
 POLICIES: dict[str, LevelPolicy] = {"low": LOW, "medium": MEDIUM, "high": HIGH}
@@ -58,14 +50,12 @@ def get(level: str) -> LevelPolicy:
 if __name__ == "__main__":
     levels = [get("low"), get("medium"), get("high")]
     for level in levels:
-        assert level.tools == ("get_shots", "plan_update")
         assert level.max_turns > 0 and level.max_tool_calls >= level.max_turns
     for lower, higher in zip(levels, levels[1:]):
         for field in (
             "max_turns",
             "max_tool_calls",
             "max_shots",
-            "max_get_shots_batch",
             "max_plan_versions",
         ):
             assert getattr(higher, field) > getattr(lower, field), field

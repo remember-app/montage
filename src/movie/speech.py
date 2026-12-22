@@ -222,7 +222,9 @@ def _speaks(shot: ShotCommand, spans: dict[str, list[Span]]) -> bool:
         return False
     start = float(shot.get("sourceStartSeconds") or 0)
     end = start + float(shot.get("seconds") or 0)
-    return any(left < end and right > start for left, right in spans.get(str(shot.get("itemId")), []))
+    return any(
+        left < end and right > start for left, right in spans.get(str(shot.get("itemId")), [])
+    )
 
 
 def _durations(
@@ -264,6 +266,7 @@ def _store(
     plan: EditPlan,
     summary: dict,
 ) -> None:
+    shots = [command for command in plan if command.get("type") == "shot"]
     landed = conn.execute(
         """
         update montages
@@ -274,7 +277,7 @@ def _store(
             )
         where id = %s
         """,
-        (json.dumps(plan), Jsonb(summary), montage_id),
+        (json.dumps(shots), Jsonb(summary), montage_id),
     ).rowcount
     if not landed:
         raise RuntimeError(f"montage {montage_id} went away while protecting speech")

@@ -3,42 +3,47 @@ import json
 from src.harness.tools.context import ToolContext
 from src.integrations.ai import ToolCall, ToolResult
 
-DESCRIPTION_LIMIT = 240
-MOMENT_LIMIT = 100
-MOMENTS = 12
-SOUNDS = 2
-TAGS = 12
-TAG_LIMIT = 80
+BATCH_LIMIT = 100
 
 
 def run(context: ToolContext, call: ToolCall) -> ToolResult:
     ids = call.arguments.get("itemIds")
     if not isinstance(ids, list) or not ids or any(not isinstance(one, str) for one in ids):
         return _error(call, "itemIds must be a non-empty array of strings")
-    if len(ids) > context.policy.max_get_shots_batch:
-        return _error(call, f"at most {context.policy.max_get_shots_batch} ids per call")
-    brief_items = None
-    if context.role == "editor" and context.brief is not None:
-        brief_items = {
-            str(moment.get("itemId")) for moment in context.brief.get("moments") or []
-        }
-    shots, missing, refused = [], [], []
+    if len(ids) > BATCH_LIMIT:
+        return _error(call, f"at most {BATCH_LIMIT} ids per call")
+    allowed = _brief_items(context)
+    items, missing, refused = [], [], []
     for item_id in ids:
-        if brief_items is not None and item_id not in brief_items:
+        if allowed is not None and item_id not in allowed:
             refused.append(item_id)
             continue
         shot = context.shots.get(item_id)
         if shot is None:
             missing.append(item_id)
             continue
-        shots.append(_detail(shot))
+        entry = {"itemId": shot.item_id}
+        description = _description(shot)
+        if description is not None:
+            entry["description"] = description
+        items.append(entry)
     if refused:
         return _error(call, f"items not in the director's brief: {', '.join(refused)}")
     return ToolResult(
         call.id,
-        json.dumps({"ok": True, "shots": shots, "missing": missing}, ensure_ascii=False),
+        json.dumps({"ok": True, "items": items, "missing": missing}, ensure_ascii=False),
         name=call.name,
     )
+
+
+def _brief_items(context: ToolContext) -> set[str] | None:
+    if context.brief is None:
+        return None
+    return {
+        str(moment.get("itemId"))
+        for moment in context.brief.get("moments") or []
+        if isinstance(moment, dict)
+    }
 
 
 def _error(call: ToolCall, message: str) -> ToolResult:
@@ -50,69 +55,12 @@ def _error(call: ToolCall, message: str) -> ToolResult:
     )
 
 
-def _detail(shot) -> dict:
-    analysis = shot.analysis or {}
-    entry = {
-        "itemId": shot.item_id,
-        "mediaId": shot.media_id,
-        "kind": shot.kind,
-        "capturedAt": shot.captured_at,
-        "place": shot.place_text,
-        "orientation": shot.orientation,
-        "summary": _text(analysis.get("summary"), 240),
-        "description": _text(analysis.get("description"), DESCRIPTION_LIMIT),
-        "scoreImportance": analysis.get("scoreImportance"),
-        "scoreQuality": analysis.get("scoreQuality"),
-        "tags": _tags(analysis.get("tags")),
-        "frames": _moments(analysis.get("frames"), MOMENTS),
-        "sounds": _moments(analysis.get("sounds"), SOUNDS),
-        "words": _moments(analysis.get("words"), MOMENTS),
-        "comment": shot.comment,
-        "labels": shot.labels,
-    }
-    return {key: value for key, value in entry.items() if value is not None}
-
-
-def _tags(value) -> dict | None:
-    if not isinstance(value, dict):
-        return None
-    tags = {
-        str(key): str(item)[:TAG_LIMIT]
-        for key, item in list(value.items())[:TAGS]
-        if item is not None
-    }
-    return tags or None
-
-
-def _moments(value, limit: int) -> list[dict]:
-    result = []
-    for one in (value or [])[:limit]:
-        moment = _moment(one)
-        if moment is not None:
-            result.append(moment)
-    return result
-
-
-def _moment(one) -> dict | None:
-    if not isinstance(one, dict):
-        return None
-    text = _text(one.get("description"), MOMENT_LIMIT)
-    start, end = one.get("secStart"), one.get("secEnd")
-    if text is None or not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
-        return None
-    return {
-        "secStart": round(float(start), 2),
-        "secEnd": round(float(end), 2),
-        "description": text,
-        "tags": one.get("tags"),
-    }
-
-
-def _text(value, limit: int) -> str | None:
+def _description(shot) -> str | None:
+    value = (shot.analysis or {}).get("description")
     if not isinstance(value, str):
         return None
     text = "".join(character for character in value if character >= " ").strip()
-    return text[:limit] or None
+    return text or None
 
 
 if __name__ == "__main__":
@@ -122,20 +70,13 @@ if __name__ == "__main__":
     from src.harness.tools.context import ToolContext
     from src.movie.preparation import Order, ShotRow
 
-    def shot(item: str) -> ShotRow:
+    def shot(item: str, text: str = "d" * 2000) -> ShotRow:
         return ShotRow(
             item,
             f"media-{item}",
             "photo",
             "the note",
-            {
-                "summary": "a moment",
-                "description": "d" * 2000,
-                "scoreImportance": 7,
-                "scoreQuality": 6,
-                "tags": {"light": "warm"},
-                "frames": [{"secStart": 0, "secEnd": 2, "description": "frame"}],
-            },
+            {"summary": "a moment", "description": text},
             2.0,
             1080,
             1920,
@@ -146,21 +87,21 @@ if __name__ == "__main__":
             ["family"],
         )
 
-    order = Order({}, {}, [shot("a"), shot("b")], [])
-    context = ToolContext(None, None, 0, LOW, order, {"a": shot("a"), "b": shot("b")}, {})
+    many = [shot(f"i{index}", "short") for index in range(101)]
+    order = Order({}, {}, [shot("a"), shot("b"), *many], [])
+    context = ToolContext(None, None, 0, LOW, order, {row.item_id: row for row in order.shots}, {})
     result = run(context, ToolCall("c1", "get_shots", {"itemIds": ["a", "missing"]}))
     payload = json.loads(result.text)
-    assert payload["ok"] and len(payload["shots"]) == 1 and payload["missing"] == ["missing"]
-    assert len(payload["shots"][0]["description"]) == DESCRIPTION_LIMIT
-    capped = dataclasses.replace(LOW, max_get_shots_batch=1)
-    context = dataclasses.replace(context, policy=capped)
-    refused = run(context, ToolCall("c2", "get_shots", {"itemIds": ["a", "b"]}))
-    assert refused.is_error
-    editor = dataclasses.replace(
-        context, policy=LOW, role="editor", brief={"moments": [{"itemId": "a"}]}
-    )
-    allowed = run(editor, ToolCall("c3", "get_shots", {"itemIds": ["a"]}))
+    assert payload["ok"] and len(payload["items"]) == 1 and payload["missing"] == ["missing"]
+    assert payload["items"][0]["description"] == "d" * 2000
+    assert set(payload["items"][0]) == {"itemId", "description"}
+    over = run(context, ToolCall("c2", "get_shots", {"itemIds": [f"i{n}" for n in range(101)]}))
+    assert over.is_error and "at most 100" in json.loads(over.text)["error"]
+    hundred = run(context, ToolCall("c3", "get_shots", {"itemIds": [f"i{n}" for n in range(100)]}))
+    assert not hundred.is_error and len(json.loads(hundred.text)["items"]) == 100
+    editor = dataclasses.replace(context, role="editor", brief={"moments": [{"itemId": "a"}]})
+    allowed = run(editor, ToolCall("c4", "get_shots", {"itemIds": ["a"]}))
     assert json.loads(allowed.text)["ok"]
-    outside = run(editor, ToolCall("c4", "get_shots", {"itemIds": ["b"]}))
+    outside = run(editor, ToolCall("c5", "get_shots", {"itemIds": ["b"]}))
     assert outside.is_error and "not in the director's brief" in json.loads(outside.text)["error"]
     print("ok")
