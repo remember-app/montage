@@ -25,7 +25,11 @@ AUDIO_RATE = "44100"
 TARGET_ALLOWANCE = 0.1
 TARGET_ALLOWANCE_MIN = 2.0
 ZOOM_SMOOTH = 4
-CONCAT_GROUP = 4
+# Больше шести входов в одном ffmpeg с xfade не влезает в лимит пода 2 ГиБ.
+CONCAT_GROUP = 6
+JOIN_INPUT_THREADS = 1
+JOIN_FILTER_THREADS = 1
+JOIN_ENCODER_THREADS = 2
 
 EDGE_FADE = 0.05
 SDR = (
@@ -677,7 +681,7 @@ def _join(
     fps = output["fps"]
     args: list[str] = []
     for clip in clips:
-        args += ["-i", str(clip)]
+        args += ["-threads", str(JOIN_INPUT_THREADS), "-i", str(clip)]
     filters = [f"[{index}:v]settb=1/{fps}[n{index}]" for index in range(len(clips))]
     last_video, last_audio = "n0", "0:a"
     durations = [_video_duration(clip) or ffmpeg.duration(clip) or 0.0 for clip in clips]
@@ -701,6 +705,8 @@ def _join(
             total = total + durations[index] - duration
         last_video, last_audio = video, audio
     args += [
+        "-filter_complex_threads",
+        str(JOIN_FILTER_THREADS),
         "-filter_complex",
         ";".join(filters),
         "-map",
@@ -725,6 +731,8 @@ def _join(
         AUDIO_RATE,
         "-ac",
         "2",
+        "-threads",
+        str(JOIN_ENCODER_THREADS),
         "-movflags",
         "+faststart",
         str(out),
@@ -1326,6 +1334,52 @@ if __name__ == "__main__":
         assert "crop=iw*0.316" not in graph, graph
     finally:
         ffmpeg.dimensions = original_dimensions
+
+    with tempfile.TemporaryDirectory() as directory:
+        work = pathlib.Path(directory)
+        clips = []
+        join_shots = []
+        for index in range(CONCAT_GROUP + 1):
+            clip = work / f"join-{index}.mp4"
+            ffmpeg.run(
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:d=1:r=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=440:d=1",
+                "-shortest",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ar",
+                AUDIO_RATE,
+                "-ac",
+                "2",
+                str(clip),
+            )
+            clips.append(clip)
+            transition = "dissolve" if index % 2 == 0 and index < CONCAT_GROUP else "cut"
+            join_shots.append(
+                {
+                    **sample_shot(video, 0, 1.0),
+                    "transition": transition,
+                    "transitionSeconds": 0.2 if transition == "dissolve" else 0.0,
+                }
+            )
+        joined = work / "joined.mp4"
+        _concat(clips, join_shots, joined, settings)
+        joined_duration = ffmpeg.duration(joined) or 0.0
+        dissolves = sum(1 for shot in join_shots[:-1] if shot["transition"] == "dissolve")
+        expected = len(clips) - dissolves * 0.2
+        assert abs(joined_duration - expected) < 0.25, joined_duration
 
     with tempfile.TemporaryDirectory() as directory:
         work = pathlib.Path(directory)
