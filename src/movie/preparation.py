@@ -131,9 +131,9 @@ def _shots(conn: psycopg.Connection, settings: dict) -> list[ShotRow]:
         (ids,),
     ).fetchall()
     found = {str(row[0]) for row in rows}
-    for item_id in ids:
-        if str(item_id) not in found:
-            raise RuntimeError(f"item {item_id} is not in this project")
+    missing = [str(item_id) for item_id in ids if str(item_id) not in found]
+    if missing:
+        log.warning("the order skips items gone from the project: %s", ", ".join(missing))
     return [
         ShotRow(
             str(item_id),
@@ -198,7 +198,8 @@ def _music(conn: psycopg.Connection, settings: dict) -> list[SongRow]:
     for media_id in ids:
         row = by_media.get(str(media_id))
         if row is None:
-            raise RuntimeError(f"song {media_id} is not available to this project")
+            log.warning("the order skips song %s gone from the project", media_id)
+            continue
         tracks.append(
             SongRow(str(row[0]), str(row[1]), row[2], row[3], row[5], row[4], row[6], row[7])
         )
@@ -252,6 +253,18 @@ def load(conn: psycopg.Connection, montage_id: uuid.UUID) -> Order:
     shots = _shots(conn, settings)
     music = _music(conn, settings)
     _coverage(shots, music)
+    shot_ids = {shot.item_id for shot in shots}
+    song_ids = {song.media_id for song in music}
+    settings = {
+        **settings,
+        "includeItemIds": [
+            one for one in settings.get("includeItemIds") or [] if str(one) in shot_ids
+        ],
+        "requiredItemIds": [
+            one for one in settings.get("requiredItemIds") or [] if str(one) in shot_ids
+        ],
+        "musicIds": [one for one in settings.get("musicIds") or [] if str(one) in song_ids],
+    }
     return Order(
         settings,
         _event(conn, montage_id),

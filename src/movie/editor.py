@@ -1191,8 +1191,16 @@ def validate_music(conn: psycopg.Connection, montage_id: uuid.UUID, cues: EditPl
 def render(conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan) -> None:
     montage = _load(conn, montage_id)
     shots = [command for command in plan if command.get("type") == "shot"]
-    items = _items(conn, [str(shot["itemId"]) for shot in shots])
-    songs = _songs(conn, [str(cue["mediaId"]) for cue in plan if cue.get("type") == "music"])
+    item_ids = [str(shot["itemId"]) for shot in shots]
+    items = _items(conn, item_ids)
+    gone = [item_id for item_id in item_ids if item_id not in items]
+    if gone:
+        raise storage.MissingObject(f"item {gone[0]} is gone")
+    song_ids = [str(cue["mediaId"]) for cue in plan if cue.get("type") == "music"]
+    songs = _songs(conn, song_ids)
+    gone = [media_id for media_id in song_ids if media_id not in songs]
+    if gone:
+        raise storage.MissingObject(f"song {gone[0]} is gone")
     advance_settings = advance.resolve(montage.settings.get("advanceSettings"))
     _validate(plan, montage, items, songs, advance_settings)
 

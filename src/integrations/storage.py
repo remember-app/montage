@@ -9,6 +9,10 @@ from botocore.exceptions import ClientError
 from src import config
 
 
+class MissingObject(Exception):
+    """Объекта, который нужен заказу, нет в бакете."""
+
+
 @functools.cache
 def client() -> BaseClient:
     return boto3.client(
@@ -32,7 +36,12 @@ def media_key(media_id: str, file_format: str) -> str:
 
 
 def download(key: str, path: pathlib.Path) -> None:
-    client().download_file(config.s3_bucket(), key, str(path))
+    try:
+        client().download_file(config.s3_bucket(), key, str(path))
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+            raise MissingObject(key) from exc
+        raise
 
 
 def upload(path: pathlib.Path, key: str, content_type: str) -> None:
