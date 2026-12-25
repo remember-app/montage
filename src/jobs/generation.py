@@ -19,7 +19,7 @@ log = logging.getLogger("jobs.generation")
 DEFAULT_SECONDS = 90
 
 
-def _entry(messages: list[dict], reply: music.Music | None) -> dict:
+def _entry(messages: list[dict], reply: music.Music | music.MusicError | None) -> dict:
     return {
         "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "input": {"messages": messages},
@@ -80,7 +80,7 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
     started = time.monotonic()
     try:
         reply = music.compose(system, brief)
-    except RuntimeError as exc:
+    except music.MusicError as exc:
         ai_sessions.record(
             conn,
             session_id=None,
@@ -90,7 +90,7 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
             usage=None,
             duration=int((time.monotonic() - started) * 1000),
             error=str(exc),
-            entry=_entry(messages, None),
+            entry=_entry(messages, exc),
             job_id=job_id,
         )
         raise

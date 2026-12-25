@@ -11,12 +11,24 @@ from src import config
 from src.integrations.ai.contract import Usage
 
 
+RAW_LIMIT = 800
+
+
 @dataclasses.dataclass(frozen=True)
 class Music:
     audio: bytes
     text: str
     usage: Usage | None
     response_id: str | None
+
+
+class MusicError(RuntimeError):
+    """Сбой генерации с тем, что успела прислать модель до него."""
+
+    def __init__(self, message: str, *, response_id: str | None = None, text: str = ""):
+        super().__init__(message)
+        self.response_id = response_id
+        self.text = text
 
 
 def compose(system: str, user: str) -> Music:
@@ -41,11 +53,27 @@ def compose(system: str, user: str) -> Music:
     text: list[str] = []
     usage = None
     identifier = None
+    raw: list[str] = []
+
+    def failed(message: str) -> MusicError:
+        return MusicError(
+            message,
+            response_id=str(identifier) if identifier else None,
+            text="".join(text),
+        )
+
+    def keep_raw(line: str) -> None:
+        if sum(map(len, raw)) < RAW_LIMIT:
+            raw.append(line[:RAW_LIMIT])
+
     try:
         with urllib.request.urlopen(request, timeout=config.ai_timeout_seconds()) as response:
-            for raw in response:
-                line = raw.decode("utf-8", "replace").strip()
+            for encoded in response:
+                line = encoded.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
                 if not line.startswith("data:"):
+                    keep_raw(line)
                     continue
                 data = line[5:].strip()
                 if not data or data == "[DONE]":
@@ -53,9 +81,10 @@ def compose(system: str, user: str) -> Music:
                 try:
                     event = json.loads(data)
                 except ValueError:
+                    keep_raw(line)
                     continue
                 if event.get("error"):
-                    raise RuntimeError(f"music request failed: {json.dumps(event['error'])[:800]}")
+                    raise failed(f"music request failed: {json.dumps(event['error'])[:800]}")
                 identifier = event.get("id") or identifier
                 if event.get("usage"):
                     usage = event["usage"]
@@ -68,12 +97,15 @@ def compose(system: str, user: str) -> Music:
                         text.append(str(delta["content"]))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")[:800]
-        raise RuntimeError(f"music request failed: {exc.code} {detail}") from None
+        raise failed(f"music request failed: {exc.code} {detail}") from None
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-        raise RuntimeError(f"music request failed: {exc}") from None
+        raise failed(f"music request failed: {exc}") from None
 
     if not chunks:
-        raise RuntimeError("the music model returned no audio")
+        message = "the music model returned no audio"
+        if raw:
+            message += ": " + " | ".join(raw)
+        raise failed(message)
     return Music(
         base64.b64decode("".join(chunks)),
         "".join(text),
@@ -99,3 +131,64 @@ def _int(value) -> int | None:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+if __name__ == "__main__":
+    import os
+    from unittest import mock
+
+    os.environ.setdefault("OPENROUTER_API_KEY", "test")
+    os.environ.setdefault("OPENROUTER_ENDPOINT", "https://example.test/chat/completions")
+
+    class Stream:
+        def __init__(self, lines):
+            self.lines = lines
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def __iter__(self):
+            return iter(self.lines)
+
+    def stream(lines):
+        return mock.patch("urllib.request.urlopen", return_value=Stream(lines))
+
+    encoded = base64.b64encode(b"mp3").decode()
+    with stream([
+        b'data: {"id":"g1","choices":[{"delta":{"content":"# Song\\n"}}]}\n\n',
+        b'data: {"id":"g1","choices":[{"delta":{"audio":{"data":"' + encoded.encode() + b'"}}}]}\n\n',
+        b"data: [DONE]\n\n",
+    ]):
+        made = compose("s", "u")
+    assert made.audio == b"mp3" and made.text == "# Song\n" and made.response_id == "g1"
+
+    with stream([
+        b'data: {"id":"g2","choices":[{"delta":{"content":"sorry"}}]}\n\n',
+        b"plain body of an error\n",
+        b'data: {"id":"g2","choi\n',
+    ]):
+        try:
+            compose("s", "u")
+        except MusicError as exc:
+            assert "returned no audio" in str(exc)
+            assert "plain body of an error" in str(exc) and '"choi' in str(exc)
+            assert exc.response_id == "g2" and exc.text == "sorry"
+        else:
+            raise AssertionError("no audio must fail loudly")
+
+    with stream([
+        b'data: {"id":"g3","choices":[{"delta":{"content":"x"}}]}\n\n',
+        b'data: {"error":{"code":502,"message":"upstream"}}\n\n',
+    ]):
+        try:
+            compose("s", "u")
+        except MusicError as exc:
+            assert "upstream" in str(exc)
+            assert exc.response_id == "g3" and exc.text == "x"
+        else:
+            raise AssertionError("an error event must fail loudly")
+
+    print("music ok")
