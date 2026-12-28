@@ -57,6 +57,16 @@ def worker_concurrency() -> int:
     return positive("WORKER_CONCURRENCY", 3)
 
 
+def concat_group() -> int:
+    """Сколько клипов тянет один ffmpeg при склейке. Больше — быстрее, но выше пик памяти."""
+    return positive("CONCAT_GROUP", 6)
+
+
+def encoder_threads() -> int:
+    """Потоки энкодера на склейке: на маленьком лимите памяти их меньше."""
+    return positive("ENCODER_THREADS", 2)
+
+
 def upload_stale_seconds() -> int:
     return positive("UPLOAD_STALE_SECONDS", 24 * 3600)
 

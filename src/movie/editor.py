@@ -25,11 +25,12 @@ AUDIO_RATE = "44100"
 TARGET_ALLOWANCE = 0.1
 TARGET_ALLOWANCE_MIN = 2.0
 ZOOM_SMOOTH = 4
-# Больше шести входов в одном ffmpeg с xfade не влезает в лимит пода 2 ГиБ.
-CONCAT_GROUP = 6
+# Больше шести входов в одном ffmpeg с xfade не влезает в лимит пода 2 ГиБ;
+# тестовый контур опускает группу через CONCAT_GROUP, чтобы влезть в меньший лимит.
+CONCAT_GROUP = config.concat_group()
 JOIN_INPUT_THREADS = 1
 JOIN_FILTER_THREADS = 1
-JOIN_ENCODER_THREADS = 2
+JOIN_ENCODER_THREADS = config.encoder_threads()
 
 EDGE_FADE = 0.05
 SDR = (
