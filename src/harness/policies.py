@@ -1,64 +1,46 @@
-"""Бюджеты уровней монтажа."""
+"""Бюджеты уровней монтажа: число ходов растёт вместе с объёмом заказа."""
 
 import dataclasses
+import math
 
 
 @dataclasses.dataclass(frozen=True)
 class LevelPolicy:
     name: str
     max_turns: int
-    max_tool_calls: int
-    max_shots: int
-    max_plan_versions: int
 
 
-# max_shots must match LEVEL_MAX_SHOTS in projects/api/src/services/montage/limits.ts.
-LOW = LevelPolicy(
-    name="low",
-    max_turns=10,
-    max_tool_calls=12,
-    max_shots=60,
-    max_plan_versions=4,
-)
-
-MEDIUM = LevelPolicy(
-    name="medium",
-    max_turns=20,
-    max_tool_calls=32,
-    max_shots=150,
-    max_plan_versions=6,
-)
-
-HIGH = LevelPolicy(
-    name="high",
-    max_turns=40,
-    max_tool_calls=80,
-    max_shots=400,
-    max_plan_versions=10,
-)
+LOW = LevelPolicy(name="low", max_turns=10)
+MEDIUM = LevelPolicy(name="medium", max_turns=20)
+HIGH = LevelPolicy(name="high", max_turns=40)
 
 POLICIES: dict[str, LevelPolicy] = {"low": LOW, "medium": MEDIUM, "high": HIGH}
 
+# На каждые столько файлов заказа добавляется один ход сверх базы уровня.
+FILES_PER_EXTRA_TURN: dict[str, int] = {"low": 20, "medium": 15, "high": 10}
 
-def get(level: str) -> LevelPolicy:
-    policy = POLICIES.get(level)
-    if policy is None:
+
+def get(level: str, files: int = 0) -> LevelPolicy:
+    base = POLICIES.get(level)
+    if base is None:
         raise RuntimeError(f"montage level {level!r} is unknown")
-    return policy
+    extra = math.ceil(max(0, files) / FILES_PER_EXTRA_TURN[level]) if files > 0 else 0
+    return dataclasses.replace(base, max_turns=base.max_turns + extra)
 
 
 if __name__ == "__main__":
-    levels = [get("low"), get("medium"), get("high")]
+    levels = [get(level) for level in ("low", "medium", "high")]
     for level in levels:
-        assert level.max_turns > 0 and level.max_tool_calls >= level.max_turns
+        assert level.max_turns > 0
     for lower, higher in zip(levels, levels[1:]):
-        for field in (
-            "max_turns",
-            "max_tool_calls",
-            "max_shots",
-            "max_plan_versions",
-        ):
-            assert getattr(higher, field) > getattr(lower, field), field
+        assert higher.max_turns > lower.max_turns
+
+    assert get("low", 0).max_turns == 10
+    assert get("low", 1).max_turns == 11
+    assert get("low", 20).max_turns == 11
+    assert get("medium", 500).max_turns == 54
+    assert get("high", 180).max_turns == 58
+    assert get("high", 500).max_turns == 90
     try:
         get("ultra")
     except RuntimeError:

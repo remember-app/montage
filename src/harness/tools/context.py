@@ -1,5 +1,6 @@
 import dataclasses
 import uuid
+from typing import Callable
 
 import psycopg
 
@@ -16,8 +17,13 @@ class ToolContext:
     order: Order
     shots: dict[str, ShotRow]
     songs: dict[str, SongRow]
-    versions: list[list] = dataclasses.field(default_factory=list)
+    brief_draft: dict | None = None
     brief: dict | None = None
+    plan_draft: list[dict] = dataclasses.field(default_factory=list)
+    music_draft: list[dict] = dataclasses.field(default_factory=list)
+    finished: bool = False
+    summary: str | None = None
+    finish: Callable[["ToolContext"], None] | None = None
     role: str = "director"
 
 

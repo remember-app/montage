@@ -1,51 +1,37 @@
-"""Общий цикл агента: ходы, вызовы инструментов и условие готовности."""
-
-import json
+"""Общий цикл агента: ходы, вызовы инструментов и явное «готово»."""
 
 from src.integrations import ai
 
 
-def run(max_turns: int, max_tool_calls: int, first: ai.Reply, send, execute, ready, finish_hint):
-    """Крутит диалог, пока ready() не вернёт None (готово) или не кончится бюджет."""
+def run(max_turns: int, first: ai.Reply, send, execute, finished, hint, summary):
+    """Крутит диалог, пока «готово» не примет результат или не кончится бюджет ходов."""
     reply = first
     turns = 1
-    calls = 0
     while True:
+        if finished():
+            return (summary() or reply.text or "").strip()
         if reply.tool_calls:
             if turns >= max_turns:
                 break
             results = []
             for call in reply.tool_calls:
-                calls += 1
-                if calls > max_tool_calls:
-                    results.append(
-                        (
-                            call,
-                            ai.ToolResult(
-                                call.id,
-                                json.dumps({"ok": False, "error": "tool call limit reached"}),
-                                is_error=True,
-                                name=call.name,
-                            ),
-                        )
-                    )
-                    continue
                 results.append((call, execute(call)))
+                if finished():
+                    break
+            if finished():
+                return (summary() or reply.text or "").strip()
             warning = ""
             if turns + 1 >= max_turns:
-                warning = f"You have one turn left. {finish_hint}"
+                warning = f"You have one turn left. {hint}"
             reply = send(reply, tuple(results), warning)
             turns += 1
             continue
-        problem = ready()
-        if problem is None:
-            return reply.text or ""
         if turns >= max_turns:
             break
-        reply = send(reply, (), problem)
+        reply = send(reply, (), hint)
         turns += 1
-    if ready() is None:
-        return reply.text or ""
+    if finished():
+        return (summary() or reply.text or "").strip()
     raise RuntimeError("the agent did not finish its work")
 
 
@@ -55,34 +41,33 @@ if __name__ == "__main__":
     def reply(text: str = "", calls=(), interaction: str = "i") -> ai.Reply:
         return ai.Reply(text, response_id=interaction, tool_calls=tuple(calls))
 
-    state = {"done": False}
+    state = {"done": False, "summary": None}
 
     def execute(call):
-        state["done"] = True
+        if call.name == "done":
+            state["done"] = True
+            state["summary"] = call.arguments.get("summary")
         return ai.ToolResult(call.id, "{}")
 
-    scripted = [
-        reply(calls=(ai.ToolCall("c1", "brief_set", {}),), interaction="i1"),
-        reply("done", interaction="i2"),
-    ]
+    scripted = [reply("thinking"), reply(calls=(ai.ToolCall("c1", "done", {"summary": "film"}),))]
     sent = []
 
-    def send(reply, results, prompt):
-        sent.append((reply, results, prompt))
+    def send(previous, results, prompt):
+        sent.append((previous, results, prompt))
         return scripted.pop(0)
 
-    summary = run(
+    result = run(
         LOW.max_turns,
-        LOW.max_tool_calls,
-        reply("thinking", interaction="i0"),
+        reply("start"),
         send,
         execute,
-        lambda: None if state["done"] else "call brief_set",
-        "Call brief_set now.",
+        lambda: state["done"],
+        "Call done now.",
+        lambda: state["summary"],
     )
-    assert summary == "done"
-    assert sent[0][0].response_id == "i0"
+    assert result == "film" and state["done"] and sent[0][2] == "Call done now."
 
+    state = {"done": False, "summary": None}
     stuck = [
         reply(calls=(ai.ToolCall("c1", "get_shots", {}),), interaction=f"i{index}")
         for index in range(10)
@@ -90,15 +75,35 @@ if __name__ == "__main__":
     try:
         run(
             LOW.max_turns,
-            LOW.max_tool_calls,
             stuck.pop(0),
-            lambda reply, results, prompt: stuck.pop(0),
-            lambda call: ai.ToolResult("c1", "{}"),
-            lambda: "not ready",
-            "Finish now.",
+            lambda previous, results, prompt: stuck.pop(0),
+            lambda call: ai.ToolResult(call.id, "{}"),
+            lambda: state["done"],
+            "Call done now.",
+            lambda: None,
         )
     except RuntimeError:
         pass
     else:
-        raise AssertionError("a session without a finish must fail")
+        raise AssertionError("a session without done must fail")
+
+    state = {"done": False, "summary": "late"}
+    calls = []
+
+    def execute_done(call):
+        calls.append(call.name)
+        if call.name == "done":
+            state["done"] = True
+        return ai.ToolResult(call.id, "{}")
+
+    result = run(
+        5,
+        reply(calls=(ai.ToolCall("c1", "note", {}), ai.ToolCall("c2", "done", {}))),
+        lambda previous, results, prompt: (_ for _ in ()).throw(AssertionError("must stop")),
+        execute_done,
+        lambda: state["done"],
+        "Call done now.",
+        lambda: state["summary"],
+    )
+    assert result == "late" and calls == ["note", "done"]
     print("ok")

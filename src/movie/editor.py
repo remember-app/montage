@@ -255,12 +255,17 @@ def _cover(conn: psycopg.Connection) -> str | None:
 
 
 def _validate(
-    plan: EditPlan, montage: Montage, items: dict[str, Item], songs: dict[str, Song], settings: dict
+    plan: EditPlan,
+    montage: Montage,
+    items: dict[str, Item],
+    songs: dict[str, Song],
+    settings: dict,
+    final: bool = True,
 ) -> None:
     issues: list[str] = []
     shots = [command for command in plan if command.get("type") == "shot"]
     music = [command for command in plan if command.get("type") == "music"]
-    if not shots:
+    if final and not shots:
         issues.append("the plan has no shots")
     included = set(montage.settings.get("includeItemIds") or [])
     cuts = settings.get("cuts") or {}
@@ -363,19 +368,20 @@ def _validate(
         for group, members in by_group.items():
             if len(members) > 1:
                 issues.append(f"duplicate group {group} is used by {', '.join(sorted(members))}")
-    required = set(montage.settings.get("requiredItemIds") or [])
-    used = set(used_items)
-    for item_id in required - used:
-        issues.append(f"required item {item_id} is missing")
-    total = timeline_length(shots)
-    target = float(montage.settings.get("targetSeconds") or 0)
-    if target > 0:
-        allowance = max(TARGET_ALLOWANCE_MIN, target * TARGET_ALLOWANCE)
-        if abs(total - target) > allowance:
-            issues.append(
-                f"the plan is {total:.1f} seconds long but the movie was ordered for "
-                f"{target:.0f} seconds"
-            )
+    if final:
+        required = set(montage.settings.get("requiredItemIds") or [])
+        used = set(used_items)
+        for item_id in required - used:
+            issues.append(f"required item {item_id} is missing")
+        total = timeline_length(shots)
+        target = float(montage.settings.get("targetSeconds") or 0)
+        if target > 0:
+            allowance = max(TARGET_ALLOWANCE_MIN, target * TARGET_ALLOWANCE)
+            if abs(total - target) > allowance:
+                issues.append(
+                    f"the plan is {total:.1f} seconds long but the movie was ordered for "
+                    f"{target:.0f} seconds"
+                )
     pool = set(montage.settings.get("musicIds") or [])
     for cue in music:
         song = songs.get(str(cue.get("mediaId")))
@@ -1159,16 +1165,20 @@ def _store(
         raise
 
 
-def validate(conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan) -> None:
+def validate(
+    conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan, final: bool = True
+) -> None:
     montage = _load(conn, montage_id)
     shots = [command for command in plan if command.get("type") == "shot"]
     items = _items(conn, [str(shot["itemId"]) for shot in shots])
     songs = _songs(conn, [str(cue["mediaId"]) for cue in plan if cue.get("type") == "music"])
     settings = advance.resolve(montage.settings.get("advanceSettings"))
-    _validate(plan, montage, items, songs, settings)
+    _validate(plan, montage, items, songs, settings, final)
 
 
-def validate_music(conn: psycopg.Connection, montage_id: uuid.UUID, cues: EditPlan) -> None:
+def validate_music(
+    conn: psycopg.Connection, montage_id: uuid.UUID, cues: EditPlan, final: bool = True
+) -> None:
     montage = _load(conn, montage_id)
     row = conn.execute(
         "select manifest -> 'editingParams' -> 'commands' from montages where id = %s",
@@ -1186,7 +1196,7 @@ def validate_music(conn: psycopg.Connection, montage_id: uuid.UUID, cues: EditPl
     items = _items(conn, [str(shot.get("itemId")) for shot in shots])
     songs = _songs(conn, [str(cue.get("mediaId")) for cue in cues])
     settings = advance.resolve(montage.settings.get("advanceSettings"))
-    _validate(plan, montage, items, songs, settings)
+    _validate(plan, montage, items, songs, settings, final)
 
 
 def render(conn: psycopg.Connection, montage_id: uuid.UUID, plan: EditPlan) -> None:

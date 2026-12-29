@@ -1,29 +1,35 @@
-"""OpenRouter transport: OpenAI-compatible chat completions, regular and streaming."""
+"""OpenRouter transport: OpenAI-compatible chat completions over SSE streams."""
 
 import http.client
 import json
+import logging
+import time
 import urllib.error
 import urllib.request
 
 from src import config
-from src.integrations.ai.contract import AnswerError, Reply, Tool, ToolCall, Usage
+from src.integrations.ai.contract import AnswerError, ModelError, Reply, Tool, ToolCall, Usage
 from src.integrations.ai.messages import tool_specs
+
+log = logging.getLogger("integrations.ai.openrouter")
 
 
 def ask(
     messages: list[dict],
     *,
     tools: tuple[Tool, ...] = (),
-    stream: bool = False,
     session_id: str | int | None = None,
     max_tokens: int | None = None,
     json_mode: bool = False,
     temperature: float = 0.0,
+    on_event=None,
+    idle_timeout: float | None = None,
 ) -> Reply:
     body: dict = {
         "model": config.openrouter_model(),
         "messages": list(messages),
         "temperature": temperature,
+        "stream": True,
     }
     if tools:
         body["tools"] = tool_specs(tools)
@@ -34,10 +40,7 @@ def ask(
         body["max_tokens"] = max_tokens
     if session_id is not None:
         body["session_id"] = str(session_id)
-    if stream:
-        body["stream"] = True
-        return _stream(body)
-    return _reply(_post(body))
+    return _stream(body, on_event=on_event, idle_timeout=idle_timeout)
 
 
 def _request(body: dict) -> urllib.request.Request:
@@ -52,43 +55,38 @@ def _request(body: dict) -> urllib.request.Request:
     )
 
 
-def _post(body: dict) -> dict:
-    try:
-        with urllib.request.urlopen(
-            _request(body), timeout=config.ai_timeout_seconds()
-        ) as response:
-            return json.loads(response.read().decode() or "{}")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode(errors="replace")[:800]
-        raise RuntimeError(f"model request failed: {exc.code} {detail}") from None
-    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-        raise RuntimeError(f"model request failed: {exc}") from None
-
-
-def _reply(payload: dict) -> Reply:
-    usage = _usage(payload)
-    choices = payload.get("choices") or []
-    message = (choices[0].get("message") or {}) if choices else {}
-    text = _text(message.get("content"))
-    calls = _calls(message.get("tool_calls"))
-    if not text and not calls:
-        raise AnswerError("the model answered with nothing", usage)
-    identifier = payload.get("id")
-    return Reply(text, usage, str(identifier) if identifier else None, calls, message)
-
-
-def _stream(body: dict) -> Reply:
+def _stream(body: dict, *, on_event=None, idle_timeout: float | None = None) -> Reply:
+    idle = float(idle_timeout if idle_timeout is not None else config.ai_idle_timeout_seconds())
+    started = time.monotonic()
+    last_token = started
+    first_token = None
+    longest_gap = 0.0
+    chunks = 0
     identifier = None
     usage = None
     text: list[str] = []
     reasoning: list[str] = []
     details: list[dict] = []
     calls: dict[int, dict] = {}
+
+    def silent() -> ModelError:
+        return ModelError(f"model request failed: no tokens for {idle:.0f}s")
+
+    def received() -> None:
+        nonlocal last_token, first_token, longest_gap, chunks
+        now = time.monotonic()
+        longest_gap = max(longest_gap, now - last_token)
+        if first_token is None:
+            first_token = now - started
+        last_token = now
+        chunks += 1
+
     try:
-        with urllib.request.urlopen(
-            _request(body), timeout=config.ai_timeout_seconds()
-        ) as response:
+        with urllib.request.urlopen(_request(body), timeout=idle) as response:
             for raw in response:
+                now = time.monotonic()
+                if now - last_token > idle:
+                    raise silent()
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -99,19 +97,33 @@ def _stream(body: dict) -> Reply:
                     event = json.loads(data)
                 except ValueError:
                     continue
-                if event.get("error"):
-                    raise RuntimeError(f"model request failed: {json.dumps(event['error'])[:800]}")
+                if on_event is not None:
+                    on_event(event)
+                error = event.get("error")
+                if error:
+                    code = error.get("code") if isinstance(error, dict) else None
+                    raise ModelError(
+                        f"model request failed: {json.dumps(error)[:800]}",
+                        code if isinstance(code, int) else None,
+                    )
                 identifier = event.get("id") or identifier
                 if event.get("usage"):
                     usage = event["usage"]
+                active = False
                 for choice in event.get("choices") or []:
                     delta = choice.get("delta") or {}
-                    if delta.get("content"):
-                        text.append(_text(delta["content"]))
-                    if delta.get("reasoning"):
-                        reasoning.append(str(delta["reasoning"]))
                     if delta.get("reasoning_details"):
                         details.extend(delta["reasoning_details"])
+                        active = True
+                    thought = delta.get("reasoning") or delta.get("reasoning_content")
+                    if thought:
+                        reasoning.append(str(thought))
+                        active = True
+                    if delta.get("content"):
+                        text.append(_text(delta["content"]))
+                        active = True
+                    if delta.get("tool_calls"):
+                        active = True
                     for entry in delta.get("tool_calls") or []:
                         index = int(entry.get("index", 0))
                         slot = calls.setdefault(index, {"id": None, "name": None, "arguments": ""})
@@ -122,11 +134,28 @@ def _stream(body: dict) -> Reply:
                             slot["name"] = function["name"]
                         if function.get("arguments"):
                             slot["arguments"] += function["arguments"]
+                if active:
+                    received()
+    except TimeoutError:
+        raise silent() from None
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")[:800]
-        raise RuntimeError(f"model request failed: {exc.code} {detail}") from None
-    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-        raise RuntimeError(f"model request failed: {exc}") from None
+        raise ModelError(f"model request failed: {exc.code} {detail}", exc.code) from None
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise silent() from None
+        raise ModelError(f"model request failed: {exc}") from None
+    except (http.client.HTTPException, OSError) as exc:
+        raise ModelError(f"model request failed: {exc}") from None
+
+    output = usage.get("completion_tokens") if isinstance(usage, dict) else None
+    log.info(
+        "model stream: first token %s, longest gap %.1fs, %d chunks, %s output tokens",
+        f"{first_token:.1f}s" if first_token is not None else "none",
+        longest_gap,
+        chunks,
+        output if output is not None else "-",
+    )
 
     assembled = []
     for index in sorted(calls):
@@ -229,19 +258,6 @@ if __name__ == "__main__":
 
     seen = []
 
-    class Fake:
-        def __init__(self, payload):
-            self.payload = payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def read(self):
-            return json.dumps(self.payload).encode()
-
     class Stream:
         def __init__(self, lines):
             self.lines = lines
@@ -255,27 +271,24 @@ if __name__ == "__main__":
         def __iter__(self):
             return iter(self.lines)
 
-    def respond(payload):
+    def respond(lines):
         def call(request, timeout):
             seen.append(json.loads(request.data))
-            return Fake(payload)
+            return Stream(lines)
 
         return call
 
-    payload = {
-        "id": "gen1",
-        "choices": [{"message": {"role": "assistant", "content": "{}"}}],
-        "usage": {
-            "prompt_tokens": 10,
-            "completion_tokens": 5,
-            "total_tokens": 15,
-            "cost": 0.0001,
-            "prompt_tokens_details": {"cached_tokens": 2},
-            "completion_tokens_details": {"reasoning_tokens": 1},
-        },
-    }
-    with mock.patch("urllib.request.urlopen", respond(payload)):
-        reply = ask([user("hi")])
+    lines = [
+        b'data: {"id":"gen1","choices":[{"delta":{"content":"{}"}}]}\n\n',
+        b'data: {"id":"gen1","choices":[],"usage":{"prompt_tokens":10,'
+        b'"completion_tokens":5,"total_tokens":15,"cost":0.0001,'
+        b'"prompt_tokens_details":{"cached_tokens":2},'
+        b'"completion_tokens_details":{"reasoning_tokens":1}}}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+    events = []
+    with mock.patch("urllib.request.urlopen", respond(lines)):
+        reply = ask([user("hi")], on_event=events.append)
     assert reply.text == "{}" and reply.response_id == "gen1"
     assert reply.usage == Usage(
         input_tokens=10,
@@ -285,11 +298,13 @@ if __name__ == "__main__":
         reasoning_tokens=1,
         cost_usd=0.0001,
     )
+    assert len(events) == 2
     assert seen[-1]["model"] == "test/model"
     assert seen[-1]["temperature"] == 0
+    assert seen[-1]["stream"] is True
     assert "tools" not in seen[-1]
 
-    with mock.patch("urllib.request.urlopen", respond(payload)):
+    with mock.patch("urllib.request.urlopen", respond(lines)):
         ask([user("look", (Blob("image/jpeg", b"img"), Blob("audio/mp4", b"aud")))])
     content = seen[-1]["messages"][0]["content"]
     assert content[0] == {"type": "text", "text": "look"}
@@ -300,25 +315,14 @@ if __name__ == "__main__":
     }
 
     tool = Tool("get_shots", "Full analysis for a batch of shots", {"type": "object"})
-    tool_payload = {
-        "id": "gen2",
-        "choices": [
-            {
-                "message": {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [
-                        {
-                            "id": "c1",
-                            "type": "function",
-                            "function": {"name": "get_shots", "arguments": '{"itemIds": ["a"]}'},
-                        }
-                    ],
-                }
-            }
-        ],
-    }
-    with mock.patch("urllib.request.urlopen", respond(tool_payload)):
+    tool_lines = [
+        b'data: {"id":"gen2","choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1",'
+        b'"function":{"name":"get_shots","arguments":"{\\"itemIds\\":"}}]}}]}\n\n',
+        b'data: {"id":"gen2","choices":[{"delta":{"tool_calls":[{"index":0,'
+        b'"function":{"arguments":"[\\"a\\"]}"}}]}}]}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+    with mock.patch("urllib.request.urlopen", respond(tool_lines)):
         asked = ask([user("go")], tools=(tool,), json_mode=True, session_id=17, max_tokens=123)
     assert asked.tool_calls == (ToolCall("c1", "get_shots", {"itemIds": ["a"]}),)
     assert seen[-1]["tools"][0]["function"]["name"] == "get_shots"
@@ -327,30 +331,39 @@ if __name__ == "__main__":
     assert seen[-1]["session_id"] == "17"
     assert seen[-1]["max_tokens"] == 123
 
-    def stream_respond(lines):
-        def call(request, timeout):
-            seen.append(json.loads(request.data))
-            return Stream(lines)
-
-        return call
-
-    lines = [
+    thought_lines = [
+        b'data: {"id":"s1","choices":[{"delta":{"reasoning":"think"}}]}\n\n',
+        b": OPENROUTER PROCESSING\n\n",
         b'data: {"id":"s1","choices":[{"delta":{"content":"Hel"}}]}\n\n',
         b'data: {"id":"s1","choices":[{"delta":{"content":"lo"}}]}\n\n',
-        b'data: {"id":"s1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1",'
-        b'"function":{"name":"get_shots","arguments":"{\\"itemIds\\":"}}]}}]}\n\n',
-        b'data: {"id":"s1","choices":[{"delta":{"tool_calls":[{"index":0,'
-        b'"function":{"arguments":"[\\"a\\"]}"}}]}}]}\n\n',
         b'data: {"id":"s1","choices":[],"usage":{"prompt_tokens":3,'
         b'"completion_tokens":2,"total_tokens":5,"cost":0.0002}}\n\n',
         b"data: [DONE]\n\n",
     ]
-    with mock.patch("urllib.request.urlopen", stream_respond(lines)):
-        streamed = ask([user("hi")], stream=True)
+    with mock.patch("urllib.request.urlopen", respond(thought_lines)):
+        streamed = ask([user("hi")])
     assert streamed.text == "Hello"
-    assert streamed.tool_calls == (ToolCall("c1", "get_shots", {"itemIds": ["a"]}),)
+    assert streamed.raw_message["reasoning"] == "think"
     assert streamed.usage is not None and streamed.usage.cost_usd == 0.0002
-    assert seen[-1]["stream"] is True
+
+    def slowing():
+        import time
+
+        for _ in range(20):
+            time.sleep(0.03)
+            yield b": OPENROUTER PROCESSING\n\n"
+
+    class SlowStream(Stream):
+        def __iter__(self):
+            return slowing()
+
+    with mock.patch("urllib.request.urlopen", lambda request, timeout: SlowStream([])):
+        try:
+            ask([user("hi")], idle_timeout=0.08)
+        except ModelError as exc:
+            assert exc.transient and "no tokens" in str(exc)
+        else:
+            raise AssertionError("a silent stream must be cut off")
 
     error = urllib.error.HTTPError("https://example.test", 500, "boom", {}, io.BytesIO(b"detail"))
     with mock.patch("urllib.request.urlopen", side_effect=error):
@@ -358,6 +371,7 @@ if __name__ == "__main__":
             ask([user("hi")])
         except RuntimeError as exc:
             assert "model request failed" in str(exc) and "detail" in str(exc)
+            assert isinstance(exc, ModelError) and exc.status == 500 and exc.transient
         else:
             raise AssertionError("an HTTP error must fail loudly")
 
@@ -366,10 +380,19 @@ if __name__ == "__main__":
             ask([user("hi")])
         except RuntimeError as exc:
             assert "model request failed" in str(exc)
+            assert isinstance(exc, ModelError) and exc.status is None and exc.transient
         else:
             raise AssertionError("a dropped connection must fail loudly")
 
-    with mock.patch("urllib.request.urlopen", respond({"id": "gen3", "choices": []})):
+    with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("slow")):
+        try:
+            ask([user("hi")])
+        except ModelError as exc:
+            assert exc.transient and "no tokens" in str(exc)
+        else:
+            raise AssertionError("a silent connection must be cut off")
+
+    with mock.patch("urllib.request.urlopen", respond([b"data: [DONE]\n\n"])):
         try:
             ask([user("hi")])
         except AnswerError as exc:

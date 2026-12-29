@@ -7,22 +7,23 @@ import psycopg
 
 from src.harness import context as harness_context
 from src.harness import policies, session
-from src.harness.tools import registry
+from src.harness.tools import plan_update, registry
 from src.harness.tools.context import make as make_tool_context
 from src.integrations.ai import messages as ai_messages
+from src.movie import preparation
 from src.prompts.harness import editing as prompt
 
 log = logging.getLogger("harness.editing")
 
 
 def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int) -> None:
-    policy = policies.get(level)
+    order = preparation.load(conn, montage_id)
+    policy = policies.get(level, len(order.shots))
     brief = _brief(conn, montage_id)
-    built = harness_context.build(conn, montage_id, policy)
-    tools_context = make_tool_context(
-        conn, montage_id, job_id, policy, built.order, role="editor"
-    )
+    built = harness_context.build(conn, montage_id, policy, order)
+    tools_context = make_tool_context(conn, montage_id, job_id, policy, built.order, role="editor")
     tools_context.brief = brief
+    tools_context.finish = plan_update.finish
     specs = registry.specs(tools_context, prompt.TOOLS)
     messages = [
         ai_messages.system(prompt.SYSTEM),
@@ -35,26 +36,13 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         messages=messages,
         specs=specs,
         context=tools_context,
-        ready=lambda: (
-            None
-            if tools_context.versions
-            else "The edit plan is missing. Call plan_update with the complete plan before "
-            "finishing."
-        ),
-        finish_hint="Call plan_update now with the best complete plan you can; do not call "
-        "anything else.",
+        finish_hint="When the edit plan is complete, call done with a short summary. If done "
+        "returns errors, fix them and call done again.",
     )
     log.info(
-        "montage %s edited by the agent: %s plan versions, %d shots",
+        "montage %s edited by the agent: %d shots",
         montage_id,
-        len(tools_context.versions),
-        len(
-            [
-                command
-                for command in tools_context.versions[-1]
-                if command.get("type") == "shot"
-            ]
-        ),
+        len([command for command in tools_context.plan_draft if command.get("type") == "shot"]),
     )
     if summary.strip():
         log.info("montage %s editor note: %s", montage_id, summary.strip()[:500])
@@ -91,8 +79,19 @@ if __name__ == "__main__":
             return Row(self.brief)
 
     shot = ShotRow(
-        "a", "media-a", "video", None, None, 10.0, 1080, 1920,
-        None, None, "0000000000000000", "original", [],
+        "a",
+        "media-a",
+        "video",
+        None,
+        None,
+        10.0,
+        1080,
+        1920,
+        None,
+        None,
+        "0000000000000000",
+        "original",
+        [],
     )
     expected = {"story": "arc", "moments": [{"itemId": "a"}]}
     assert _brief(Conn(expected), "montage") == expected
@@ -102,8 +101,6 @@ if __name__ == "__main__":
         assert "no director's brief" in str(exc)
     else:
         raise AssertionError("a montage without a brief must be refused")
-    context = make(
-        Conn(None), "montage", 0, policies.LOW, Order({}, {}, [shot], []), role="editor"
-    )
+    context = make(Conn(None), "montage", 0, policies.LOW, Order({}, {}, [shot], []), role="editor")
     assert tuple(registry.specs(context, prompt.TOOLS)) == prompt.TOOLS
     print("ok")

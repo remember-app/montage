@@ -16,7 +16,7 @@ NANOS = Decimal(1_000_000_000)
 def _charge(conn: psycopg.Connection, job_id: int):
     return conn.execute(
         """
-        select id, project_id, user_id, pay_from, quote, markup, status
+        select id, project_id, user_id, pay_from, maximum, estimate, markup, status
         from charges
         where job_id = %s
         for update
@@ -26,7 +26,7 @@ def _charge(conn: psycopg.Connection, job_id: int):
 
 
 def _release(conn: psycopg.Connection, row, amount: int) -> None:
-    _, project_id, user_id, pay_from, _, _, _ = row
+    project_id, user_id, pay_from = row[1], row[2], row[3]
     if pay_from == "project" and project_id is not None:
         conn.execute(
             "update projects set hold = greatest(0, hold - %s) where id = %s", (amount, project_id)
@@ -37,9 +37,9 @@ def _release(conn: psycopg.Connection, row, amount: int) -> None:
 
 def settle(conn: psycopg.Connection, job_id: int) -> None:
     row = _charge(conn, job_id)
-    if row is None or row[6] != "quoted":
+    if row is None or row[7] != "quoted":
         return
-    charge_id, project_id, user_id, pay_from, quote, markup, _ = row
+    charge_id, project_id, user_id, pay_from, maximum, estimate, markup, _ = row
     [cost] = conn.execute(
         """
         select coalesce(sum((usage->>'costUsd')::numeric), 0)
@@ -55,7 +55,13 @@ def settle(conn: psycopg.Connection, job_id: int) -> None:
             rounding=ROUND_CEILING
         )
     )
-    _release(conn, row, int(quote))
+    cap = int(maximum)
+    if actual > cap:
+        log.warning(
+            "job %s actual %s exceeds maximum %s; charging the maximum", job_id, actual, cap
+        )
+        actual = cap
+    _release(conn, row, cap)
     if pay_from == "project" and project_id is not None:
         conn.execute(
             "update projects set balance = balance - %s where id = %s", (actual, project_id)
@@ -66,29 +72,31 @@ def settle(conn: psycopg.Connection, job_id: int) -> None:
         "update charges set status = 'charged', actual = %s, charged_at = now() where id = %s",
         (actual, charge_id),
     )
-    log.info("job %s charged %s, quote %s", job_id, actual, quote)
+    log.info("job %s charged %s, estimate %s, maximum %s", job_id, actual, estimate, maximum)
 
 
 def cancel(conn: psycopg.Connection, job_id: int) -> None:
     row = _charge(conn, job_id)
-    if row is None or row[6] != "quoted":
+    if row is None or row[7] != "quoted":
         return
-    charge_id, _, _, _, quote, _, _ = row
-    _release(conn, row, int(quote))
+    charge_id, _, _, _, maximum, _, _, _ = row
+    _release(conn, row, int(maximum))
     conn.execute("update charges set status = 'cancelled' where id = %s", (charge_id,))
-    log.info("job %s charge cancelled, quote %s", job_id, quote)
+    log.info("job %s charge cancelled, maximum %s", job_id, maximum)
 
 
 if __name__ == "__main__":
 
     class Conn:
-        def __init__(self):
+        def __init__(self, maximum=10_000_000, markup=0):
             self.row = None
             self.updates = []
+            self.maximum = maximum
+            self.markup = markup
 
         def execute(self, sql, args=()):
             if "from charges" in sql:
-                self.row = (1, None, "user", "user", 1000, 0, "quoted")
+                self.row = (1, None, "user", "user", self.maximum, 5_000_000, self.markup, "quoted")
             elif "from ai_sessions" in sql:
                 self.row = (Decimal("0.001"),)
             else:
@@ -105,6 +113,24 @@ if __name__ == "__main__":
         "update charges set status = 'charged', actual = %s, charged_at = now() where id = %s",
         (1_000_000, 1),
     ) in conn.updates
+    assert (
+        "update users set hold = greatest(0, hold - %s) where id = %s",
+        (10_000_000, "user"),
+    ) in conn.updates
+
+    capped = Conn(maximum=500_000)
+    settle(capped, 9)
+    assert (
+        "update charges set status = 'charged', actual = %s, charged_at = now() where id = %s",
+        (500_000, 1),
+    ) in capped.updates
+
+    marked = Conn(maximum=2_000_000, markup=25)
+    settle(marked, 10)
+    assert (
+        "update charges set status = 'charged', actual = %s, charged_at = now() where id = %s",
+        (1_250_000, 1),
+    ) in marked.updates
 
     conn = Conn()
     cancel(conn, 8)

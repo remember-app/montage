@@ -14,6 +14,8 @@ log = logging.getLogger("integrations.ai_sessions")
 
 PROVIDER = "openrouter"
 TOKEN_KEYS = ("inputTokens", "outputTokens", "totalTokens", "cachedTokens", "reasoningTokens")
+ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 5
 
 
 def _tokens(usage: ai.Usage | None) -> dict:
@@ -223,23 +225,13 @@ def turn(
     cache_id: str | int | None = None,
     max_tokens: int | None = None,
     json_mode: bool = False,
-    stream: bool = False,
     temperature: float = 0.0,
     job_id: int,
 ) -> tuple[ai.Reply, int]:
     started = time.monotonic()
     model = config.openrouter_model()
-    try:
-        reply = ai.ask(
-            messages,
-            tools=tools,
-            stream=stream,
-            session_id=cache_id,
-            max_tokens=max_tokens,
-            json_mode=json_mode,
-            temperature=temperature,
-        )
-    except RuntimeError as exc:
+
+    def failed(exc: RuntimeError) -> None:
         record(
             conn,
             session_id=session_id,
@@ -252,7 +244,36 @@ def turn(
             entry=_entry(messages, None),
             job_id=job_id,
         )
-        raise
+
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            reply = ai.ask(
+                messages,
+                tools=tools,
+                session_id=cache_id,
+                max_tokens=max_tokens,
+                json_mode=json_mode,
+                temperature=temperature,
+            )
+            break
+        except ai.ModelError as exc:
+            if not exc.transient or attempt >= ATTEMPTS:
+                failed(exc)
+                raise
+            delay = RETRY_DELAY_SECONDS * 2 ** (attempt - 1)
+            log.warning(
+                "model request failed (attempt %s/%s), retrying in %ss: %s",
+                attempt,
+                ATTEMPTS,
+                delay,
+                exc,
+            )
+            time.sleep(delay)
+        except RuntimeError as exc:
+            failed(exc)
+            raise
     session = record(
         conn,
         session_id=session_id,
@@ -340,4 +361,53 @@ if __name__ == "__main__":
     assert entry["input"]["messages"][1]["blobs"] == ["image/jpeg", "video/mp4", "audio/m4a"]
     assert entry["input"]["messages"][2]["toolCallId"] == "c1"
     assert entry["output"]["responseId"] == "gen1"
+
+    class SessionConn:
+        def __init__(self):
+            self.sql = ""
+            self.args = ()
+
+        def execute(self, sql, args=()):
+            self.sql = sql
+            self.args = args
+            return self
+
+        def fetchone(self):
+            return (1,)
+
+    original_ask, original_sleep = ai.ask, time.sleep
+    attempts = []
+    reply = ai.Reply("done", ai.Usage(cost_usd=0.1), "gen2")
+
+    def flaky(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise ai.ModelError("model request failed: 504", 504)
+        return reply
+
+    try:
+        ai.ask = flaky
+        time.sleep = lambda _: None
+        conn = SessionConn()
+        answer, session = turn(conn, operation="text", messages=[], job_id=7)
+        assert answer is reply and session == 1 and len(attempts) == 3
+        assert "insert into ai_sessions" in conn.sql and conn.args[4] == "ok"
+
+        attempts.clear()
+
+        def refused(*args, **kwargs):
+            attempts.append(1)
+            raise ai.ModelError("model request failed: 400 bad", 400)
+
+        ai.ask = refused
+        conn = SessionConn()
+        try:
+            turn(conn, operation="text", messages=[], job_id=7)
+        except ai.ModelError:
+            pass
+        else:
+            raise AssertionError("a non-transient error must not be retried")
+        assert len(attempts) == 1 and conn.args[4] == "failed"
+    finally:
+        ai.ask, time.sleep = original_ask, original_sleep
     print("ok")

@@ -107,10 +107,13 @@ def ai_timeout_seconds() -> int:
     return positive("AI_TIMEOUT_SECONDS", 600)
 
 
-def ai_stream() -> bool:
-    value = env("AI_STREAM")
-    return value is None or value.lower() not in ("0", "false", "no")
+def ai_idle_timeout_seconds() -> int:
+    return positive("AI_IDLE_TIMEOUT_SECONDS", 180)
 
 
 def ai_context_tokens() -> int:
     return positive("AI_CONTEXT_TOKENS", 1000000)
+
+
+def montage_max_files() -> int:
+    return positive("MONTAGE_MAX_FILES", 500)

@@ -8,33 +8,31 @@ import psycopg
 
 from src.harness import context as harness_context
 from src.harness import policies, session
-from src.harness.tools import registry
+from src.harness.tools import music_update, registry
 from src.harness.tools.context import make as make_tool_context
 from src.integrations.ai import messages as ai_messages
+from src.movie import preparation
 from src.prompts.harness import music as prompt
 
 log = logging.getLogger("harness.music")
 
 
 def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int) -> None:
-    policy = policies.get(level)
-    built = harness_context.build(conn, montage_id, policy)
+    order = preparation.load(conn, montage_id)
+    policy = policies.get(level, len(order.shots))
+    built = harness_context.build(conn, montage_id, policy, order)
     brief = _brief(conn, montage_id)
     plan = _plan(conn, montage_id)
     if not built.order.music:
         _save(conn, montage_id, [])
         _journal(
-            conn,
-            montage_id,
-            "No songs were chosen for this movie, so the soundtrack is empty.",
-            [],
+            conn, montage_id, "No songs were chosen for this movie, so the soundtrack is empty.", []
         )
         log.info("montage %s music: no songs to place", montage_id)
         return
-    tools_context = make_tool_context(
-        conn, montage_id, job_id, policy, built.order, role="music"
-    )
+    tools_context = make_tool_context(conn, montage_id, job_id, policy, built.order, role="music")
     tools_context.brief = brief
+    tools_context.finish = music_update.finish
     specs = registry.specs(tools_context, prompt.TOOLS)
     messages = [
         ai_messages.system(prompt.SYSTEM),
@@ -49,16 +47,10 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         messages=messages,
         specs=specs,
         context=tools_context,
-        ready=lambda: (
-            None
-            if tools_context.versions
-            else "The music plan is missing. Call music_set with the complete music plan before "
-            "finishing."
-        ),
-        finish_hint="Call music_set now with the best complete music plan you can; do not call "
-        "anything else.",
+        finish_hint="When the music plan is complete, call done with a short summary. If done "
+        "returns errors, fix them and call done again.",
     )
-    cues = tools_context.versions[-1] if tools_context.versions else []
+    cues = list(tools_context.music_draft)
     _journal(
         conn,
         montage_id,
@@ -66,10 +58,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         [str(cue.get("mediaId")) for cue in cues if isinstance(cue, dict)],
     )
     log.info(
-        "montage %s music: %s cues over %s songs",
-        montage_id,
-        len(cues),
-        len(built.order.music),
+        "montage %s music: %s cues over %s songs", montage_id, len(cues), len(built.order.music)
     )
 
 
@@ -120,10 +109,7 @@ def _save(conn: psycopg.Connection, montage_id: uuid.UUID, cues: list[dict]) -> 
 
 
 def _journal(
-    conn: psycopg.Connection,
-    montage_id: uuid.UUID,
-    summary: str,
-    used: list[str],
+    conn: psycopg.Connection, montage_id: uuid.UUID, summary: str, used: list[str]
 ) -> None:
     songs: list[str] = []
     for media_id in used:
@@ -164,12 +150,21 @@ if __name__ == "__main__":
             return None
 
     shot = ShotRow(
-        "a", "media-a", "video", None, None, 10.0, 1080, 1920,
-        None, None, "0000000000000000", "original", [],
+        "a",
+        "media-a",
+        "video",
+        None,
+        None,
+        10.0,
+        1080,
+        1920,
+        None,
+        None,
+        "0000000000000000",
+        "original",
+        [],
     )
-    context = make(
-        Conn(), "montage", 0, policies.LOW, Order({}, {}, [shot], []), role="music"
-    )
+    context = make(Conn(), "montage", 0, policies.LOW, Order({}, {}, [shot], []), role="music")
     assert tuple(registry.specs(context, prompt.TOOLS)) == prompt.TOOLS
     conn = Conn()
     _journal(conn, "montage", "", ["song-1", "song-1", "song-2"])

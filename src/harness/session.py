@@ -20,7 +20,6 @@ def run(
     messages: list[dict],
     specs: dict,
     context,
-    ready,
     finish_hint: str,
 ) -> str:
     tools = tuple(spec[0] for spec in specs.values())
@@ -32,7 +31,6 @@ def run(
             conn,
             operation="text",
             messages=[ai_messages.user(prompt)],
-            stream=config.ai_stream(),
             cache_id=job_id,
             max_tokens=min(compaction.SUMMARY_MAX_TOKENS, max(256, limit // 10)),
             temperature=0.0,
@@ -51,7 +49,6 @@ def run(
             messages=history,
             tools=tools,
             session_id=session_id,
-            stream=config.ai_stream(),
             cache_id=job_id,
             temperature=TEMPERATURE,
             job_id=job_id,
@@ -85,12 +82,12 @@ def run(
 
     return loop.run(
         policy.max_turns,
-        policy.max_tool_calls,
         first,
         send,
         execute,
-        ready,
+        lambda: context.finished,
         finish_hint,
+        lambda: context.summary,
     )
 
 
@@ -107,7 +104,7 @@ if __name__ == "__main__":
     replies = [
         Reply("", Usage(input_tokens=100), "r1", (ToolCall("c1", "note", {"n": 1}),)),
         Reply("", Usage(input_tokens=1900), "r2", (ToolCall("c2", "note", {"n": 2}),)),
-        Reply("done", Usage(input_tokens=100), "r3"),
+        Reply("", Usage(input_tokens=100), "r3", (ToolCall("c3", "done", {"summary": "done"}),)),
     ]
 
     def fake_turn(_conn, **kwargs):
@@ -119,11 +116,19 @@ if __name__ == "__main__":
         return replies.pop(0), 1
 
     def note(_context, call):
+        if call.name == "done":
+            _context.finished = True
+            _context.summary = call.arguments.get("summary")
+            return ToolResult(call.id, "{}", name=call.name)
         size = 8000 if call.arguments.get("n") == 1 else 2
         return ToolResult(call.id, json.dumps({"text": "x" * size}), name=call.name)
 
-    specs = {"note": (Tool("note", "note", {"type": "object"}), note)}
-    policy = dataclasses.replace(LOW, max_turns=5, max_tool_calls=5)
+    specs = {
+        "note": (Tool("note", "note", {"type": "object"}), note),
+        "done": (Tool("done", "done", {"type": "object"}), note),
+    }
+    context = type("Context", (), {"finished": False, "summary": None})()
+    policy = dataclasses.replace(LOW, max_turns=5)
     original = ai_sessions.turn
     ai_sessions.turn = fake_turn
     try:
@@ -131,13 +136,9 @@ if __name__ == "__main__":
             None,
             7,
             policy,
-            messages=[
-                {"role": "system", "content": "s"},
-                {"role": "user", "content": "u"},
-            ],
+            messages=[{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
             specs=specs,
-            context=None,
-            ready=lambda: None,
+            context=context,
             finish_hint="finish",
         )
     finally:

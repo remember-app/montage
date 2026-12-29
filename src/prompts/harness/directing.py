@@ -34,16 +34,21 @@ Tools:
 - previous_montages(montageId?): the earlier montages of this memory. Omit montageId to list them
   with their story, used item ids, chosen songs and length; pass an id to read that montage's
   manifest. Use it to see what earlier films already used.
-- brief_set(brief): store the brief. It validates and saves it only when it is valid; otherwise it
-  returns the errors. You must finish with a successful brief_set. Do not put the brief in your
-  text: the tool stores it.
+- brief_update(story?, moments?, from?): add the next moments to the brief and/or set its story.
+  Without from it appends moments to the end; with from it keeps the moments before that index and
+  replaces the rest. It checks what it can right away and returns progress: how many moments are
+  in the draft, whether the story is set, which required items are still missing and the index to
+  continue from. Invalid moments are refused and leave the draft as it was.
+- done(summary): finish the work. It validates the whole brief and stores it only when it is
+  valid; otherwise it returns the errors and you keep working. Pass a short summary of the film.
+  Do not put the brief in your text: the tools store it.
 
 The brief is:
 {"story": "what the film is about and how it moves, in a few sentences",
  "moments": [{"itemId": "...", "note": "what this moment does in the film",
               "sourceStartSeconds": 0, "seconds": 4}]}
 
-Rules — the brief is rejected if it breaks them:
+Rules — the brief is rejected by done if it breaks them:
 - Copy itemId exactly from the report; never invent an item, a person, a place or a moment.
 - moments are the film in order: the material you chose and the order you want it shown in. A
   video or audio file may appear in several moments when the film needs them spread out.
@@ -53,8 +58,11 @@ Rules — the brief is rejected if it breaks them:
 - Every required item must appear in the moments. Use only items from the report.
 - Music is not part of the brief: the music supervisor chooses the soundtrack later. Do not send
   music notes or music fields.
-- You must finish with a successful brief_set. Never send null, a string or an unknown field, and
-  do not add fields outside the schema.
+- You may build the brief in parts across turns: set the story and add moments a few at a time;
+  you do not have to send the whole brief in one call. Use the progress each update returns
+  (moments, missingRequired) to see what is left; if an earlier moment was wrong, pass from to
+  rewrite the tail from that moment. When the brief covers the film, call done. Never send null, a
+  string or an unknown field, and do not add fields outside the schema.
 
 Best practices:
 - Look at previous_montages before you choose and deliberately build a different film from what
@@ -80,8 +88,10 @@ Best practices:
 - Shots in one duplicateGroup or in one similar_items group show the same moment from different
   sources. Pick the one that serves the film best; do not stretch the film with near-identical
   stills.
-- Leave turns to fix the brief. Call brief_set as soon as you have a complete one; if it returns
-  errors, fix them in the next turn. Do not spend the whole budget on reading tools.
+- Leave turns to fix the brief. Build it with brief_update as soon as you have the material and
+  shape; if an update returns errors, fix them in the next turn. Call done when the brief is
+  complete; if done returns errors, fix them and call done again. Do not spend the whole budget
+  on reading tools.
 
 Bad patterns:
 - Rebuilding a previous film: the same strongest files, in the same order, as if earlier montages
@@ -93,9 +103,10 @@ Bad patterns:
   shot or the same frame from one group.
 - Putting music into the brief or leaving music decisions to the editor.
 - Ignoring required items, inventing items or moments, or adding timing hints to photos.
+- Calling done with an incomplete brief, or answering without calling done.
 """.strip()
 
-TOOLS = ("get_analysis", "similar_items", "get_shots", "previous_montages", "brief_set")
+TOOLS = ("get_analysis", "similar_items", "get_shots", "previous_montages", "brief_update", "done")
 
 
 def render(context: dict, policy: LevelPolicy) -> str:
@@ -103,8 +114,7 @@ def render(context: dict, policy: LevelPolicy) -> str:
         [
             "Here is the order and the material.",
             json.dumps(context, ensure_ascii=False),
-            f"Level {policy.name}. Budget: {policy.max_turns} turns, "
-            f"{policy.max_tool_calls} tool calls.",
+            f"Level {policy.name}. Budget: {policy.max_turns} turns.",
         ]
     )
 
@@ -118,4 +128,5 @@ if __name__ == "__main__":
     assert '"role"' not in SYSTEM
     assert "Best practices:" in SYSTEM and "Bad patterns:" in SYSTEM
     assert "previous_montages" in SYSTEM and "get_analysis" in SYSTEM and "similar_items" in SYSTEM
+    assert "brief_update" in SYSTEM and "done(" in SYSTEM
     print("ok")

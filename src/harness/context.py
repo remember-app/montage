@@ -7,6 +7,7 @@ import uuid
 import psycopg
 from psycopg.types.json import Jsonb
 
+from src import config
 from src.harness.policies import LevelPolicy
 from src.media import perceptual
 from src.movie import preparation
@@ -23,13 +24,13 @@ class Context:
     data: dict
 
 
-def build(conn: psycopg.Connection, montage_id: uuid.UUID, policy: LevelPolicy) -> Context:
-    order = preparation.load(conn, montage_id)
-    if len(order.shots) > policy.max_shots:
-        raise RuntimeError(
-            f"the order has {len(order.shots)} shots; level {policy.name} takes up to "
-            f"{policy.max_shots}"
-        )
+def build(
+    conn: psycopg.Connection, montage_id: uuid.UUID, policy: LevelPolicy, order=None
+) -> Context:
+    order = order if order is not None else preparation.load(conn, montage_id)
+    limit = config.montage_max_files()
+    if len(order.shots) > limit:
+        raise RuntimeError(f"the order has {len(order.shots)} shots; a montage takes up to {limit}")
     data = _data(order, policy)
     landed = conn.execute(
         """
@@ -45,10 +46,7 @@ def build(conn: psycopg.Connection, montage_id: uuid.UUID, policy: LevelPolicy) 
     if not landed:
         raise RuntimeError(f"montage {montage_id} went away while preparing context")
     log.info(
-        "montage %s context: %s shots, %s tracks",
-        montage_id,
-        len(order.shots),
-        len(order.music),
+        "montage %s context: %s shots, %s tracks", montage_id, len(order.shots), len(order.music)
     )
     return Context(order, data)
 
@@ -212,11 +210,7 @@ if __name__ == "__main__":
     assert "description" not in data["shots"][0]
     assert "frames" not in data["shots"][0]
     assert data["shots"][0]["orientation"] == "portrait"
-    assert data["movie"]["span"] == {
-        "first": timestamp,
-        "last": timestamp,
-        "days": 1,
-    }
+    assert data["movie"]["span"] == {"first": timestamp, "last": timestamp, "days": 1}
     assert shots[0].place_text is None
     assert shots[0].orientation == "portrait"
 

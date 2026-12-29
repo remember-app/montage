@@ -5,7 +5,7 @@ FIELDS = {"story", "moments"}
 MOMENT_FIELDS = {"itemId", "note", "sourceStartSeconds", "seconds"}
 
 
-def validate(brief, order) -> None:
+def validate(brief, order, final: bool = True) -> None:
     if not isinstance(brief, dict):
         raise RuntimeError("the brief must be an object")
     issues: list[str] = []
@@ -13,10 +13,16 @@ def validate(brief, order) -> None:
     if unknown:
         issues.append(f"unknown brief fields: {', '.join(unknown)}")
     story = brief.get("story")
-    if not isinstance(story, str) or not story.strip():
+    if story is None:
+        if final:
+            issues.append("story must be a non-empty string")
+    elif not isinstance(story, str) or not story.strip():
         issues.append("story must be a non-empty string")
     moments = brief.get("moments")
-    if not isinstance(moments, list) or not moments:
+    if moments is None:
+        if final:
+            issues.append("moments must be a non-empty array")
+    elif not isinstance(moments, list) or (final and not moments):
         issues.append("moments must be a non-empty array")
     else:
         shots = {shot.item_id: shot for shot in order.shots}
@@ -58,17 +64,16 @@ def validate(brief, order) -> None:
                     if offset + float(seconds) > shot.duration + 0.05:
                         issues.append(f"moment {index}: item {item_id} runs past the file")
             used.add(item_id)
-        for item_id in sorted(required - used):
-            issues.append(f"required item {item_id} is missing from the moments")
+        if final:
+            for item_id in sorted(required - used):
+                issues.append(f"required item {item_id} is missing from the moments")
     if issues:
         raise RuntimeError("; ".join(issues))
 
 
 def _number(value, minimum: float) -> bool:
     return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and float(value) >= minimum
+        isinstance(value, (int, float)) and not isinstance(value, bool) and float(value) >= minimum
     )
 
 
@@ -77,15 +82,23 @@ if __name__ == "__main__":
 
     def shot(item: str, kind: str = "video", duration: float | None = 10.0) -> ShotRow:
         return ShotRow(
-            item, f"media-{item}", kind, None, None, duration, 1080, 1920,
-            None, None, "0000000000000000", "original", [],
+            item,
+            f"media-{item}",
+            kind,
+            None,
+            None,
+            duration,
+            1080,
+            1920,
+            None,
+            None,
+            "0000000000000000",
+            "original",
+            [],
         )
 
     order = Order(
-        {"requiredItemIds": ["a"]},
-        {},
-        [shot("a"), shot("p", "photo", None), shot("v")],
-        [],
+        {"requiredItemIds": ["a"]}, {}, [shot("a"), shot("p", "photo", None), shot("v")], []
     )
     good = {
         "story": "An evening in one arc.",
@@ -104,8 +117,7 @@ if __name__ == "__main__":
         raise AssertionError("a missing required item must be refused")
     try:
         validate(
-            {**good, "moments": [good["moments"][1], good["moments"][1], good["moments"][2]]},
-            order,
+            {**good, "moments": [good["moments"][1], good["moments"][1], good["moments"][2]]}, order
         )
     except RuntimeError as exc:
         assert "chosen more than once" in str(exc)

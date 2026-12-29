@@ -2,8 +2,10 @@
 
 from src.harness import policies
 from src.harness.tools import registry
-from src.harness.tools.brief_set import run as brief_set
+from src.harness.tools.brief_update import finish as finish_brief
+from src.harness.tools.brief_update import run as brief_update
 from src.harness.tools.context import make
+from src.harness.tools.plan_update import finish as finish_plan
 from src.harness.tools.plan_update import run as plan_update
 from src.integrations import ai
 from src.movie import editor
@@ -75,8 +77,13 @@ brief = {"story": "arc", "moments": [{"itemId": "a", "note": "opening"}]}
 conn = Conn()
 director = make(conn, "montage", 0, policies.LOW, order)
 assert tuple(registry.specs(director, directing.TOOLS)) == directing.TOOLS
-stored = brief_set(director, ai.ToolCall("c1", "brief_set", {"brief": brief}))
-assert not stored.is_error and director.brief == brief
+stored = brief_update(
+    director,
+    ai.ToolCall("c1", "brief_update", {"story": brief["story"], "moments": brief["moments"]}),
+)
+assert not stored.is_error and director.brief_draft == brief
+finish_brief(director)
+assert director.brief == brief
 
 editor_context = make(conn, "montage", 0, policies.LOW, order, role="editor")
 editor_context.brief = brief
@@ -85,9 +92,10 @@ original = editor.validate
 editor.validate = lambda *_args, **_kwargs: None
 try:
     planned = plan_update(editor_context, ai.ToolCall("c2", "plan_update", {"commands": commands}))
+    assert not planned.is_error and editor_context.plan_draft == commands
+    finish_plan(editor_context)
 finally:
     editor.validate = original
-assert not planned.is_error and editor_context.versions == [commands]
 music_context = make(conn, "montage", 0, policies.LOW, order, role="music")
 assert tuple(registry.specs(music_context, music.TOOLS)) == music.TOOLS
 assert len(conn.rows) == 2, "one brief write and one plan write"

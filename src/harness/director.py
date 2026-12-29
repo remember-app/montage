@@ -8,18 +8,21 @@ import psycopg
 
 from src.harness import context as harness_context
 from src.harness import policies, session
-from src.harness.tools import registry
+from src.harness.tools import brief_update, registry
 from src.harness.tools.context import make as make_tool_context
 from src.integrations.ai import messages as ai_messages
+from src.movie import preparation
 from src.prompts.harness import directing
 
 log = logging.getLogger("harness.director")
 
 
 def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int) -> None:
-    policy = policies.get(level)
-    built = harness_context.build(conn, montage_id, policy)
+    order = preparation.load(conn, montage_id)
+    policy = policies.get(level, len(order.shots))
+    built = harness_context.build(conn, montage_id, policy, order)
     tools_context = make_tool_context(conn, montage_id, job_id, policy, built.order)
+    tools_context.finish = brief_update.finish
     specs = registry.specs(tools_context, directing.TOOLS)
     messages = [
         ai_messages.system(directing.SYSTEM),
@@ -32,13 +35,8 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         messages=messages,
         specs=specs,
         context=tools_context,
-        ready=lambda: (
-            None
-            if tools_context.brief is not None
-            else "The brief is missing. Call brief_set with the complete brief before finishing."
-        ),
-        finish_hint="Call brief_set now with the best complete brief you can; do not call "
-        "anything else.",
+        finish_hint="When the brief is complete, call done with a short summary. If done "
+        "returns errors, fix them and call done again.",
     )
     brief = tools_context.brief
     assert brief is not None
@@ -82,8 +80,19 @@ if __name__ == "__main__":
             return Result()
 
     shot = ShotRow(
-        "a", "media-a", "video", None, None, 10.0, 1080, 1920,
-        None, None, "0000000000000000", "original", [],
+        "a",
+        "media-a",
+        "video",
+        None,
+        None,
+        10.0,
+        1080,
+        1920,
+        None,
+        None,
+        "0000000000000000",
+        "original",
+        [],
     )
     context = make(Conn(), "montage", 0, policies.LOW, Order({}, {}, [shot], []))
     assert tuple(registry.specs(context, directing.TOOLS)) == directing.TOOLS

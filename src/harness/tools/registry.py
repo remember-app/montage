@@ -1,16 +1,18 @@
 from typing import Callable
 
 from src.harness.tools import (
-    brief_set,
+    brief_update,
+    done,
     get_analysis,
     get_shots,
     get_song_analysis,
-    music_set,
+    music_update,
     plan_update,
     previous_montages,
     similar_items,
 )
 from src.harness.tools.context import ToolContext
+from src.harness.tools.parts import FROM
 from src.integrations.ai import Tool, ToolCall, ToolResult
 
 SHOT_COMMAND = {
@@ -81,27 +83,15 @@ MUSIC_COMMAND = {
 }
 
 
-BRIEF = {
+MOMENT = {
     "type": "object",
     "properties": {
-        "story": {"type": "string"},
-        "moments": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "itemId": {"type": "string"},
-                    "note": {"type": "string"},
-                    "sourceStartSeconds": {"type": "number"},
-                    "seconds": {"type": "number"},
-                },
-                "required": ["itemId"],
-                "additionalProperties": False,
-            },
-        },
+        "itemId": {"type": "string"},
+        "note": {"type": "string"},
+        "sourceStartSeconds": {"type": "number"},
+        "seconds": {"type": "number"},
     },
-    "required": ["story", "moments"],
+    "required": ["itemId"],
     "additionalProperties": False,
 }
 
@@ -149,11 +139,7 @@ def specs(
                 "similar_items",
                 "Groups the shots of the order that look nearly the same by perceptual hash, "
                 "so near-identical photos and videos can be told apart.",
-                {
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": False,
-                },
+                {"type": "object", "properties": {}, "additionalProperties": False},
             ),
             similar_items.run,
         ),
@@ -188,16 +174,14 @@ def specs(
         "plan_update": (
             Tool(
                 "plan_update",
-                "Replace the whole edit plan. Validates and stores it only when valid; "
-                "returns the version or the errors.",
+                "Add the next shots to the edit plan, or replace the plan from index from onward "
+                "(omit from to append). Validates the chunk where it can and returns progress; "
+                "done validates the whole plan. An empty commands with from shortens the plan.",
                 {
                     "type": "object",
                     "properties": {
-                        "commands": {
-                            "type": "array",
-                            "items": SHOT_COMMAND,
-                            "minItems": 1,
-                        }
+                        "commands": {"type": "array", "items": SHOT_COMMAND},
+                        "from": FROM,
                     },
                     "required": ["commands"],
                     "additionalProperties": False,
@@ -205,39 +189,51 @@ def specs(
             ),
             plan_update.run,
         ),
-        "music_set": (
+        "music_update": (
             Tool(
-                "music_set",
-                "Replace the whole music plan. Validates the cues against the finished "
-                "picture and stores them only when valid; returns the version or the errors.",
+                "music_update",
+                "Add the next cues to the music plan, or replace the plan from index from onward "
+                "(omit from to append). Validates the cues against the picture and returns "
+                "progress; done validates the whole plan.",
                 {
                     "type": "object",
-                    "properties": {
-                        "cues": {
-                            "type": "array",
-                            "items": MUSIC_COMMAND,
-                        }
-                    },
+                    "properties": {"cues": {"type": "array", "items": MUSIC_COMMAND}, "from": FROM},
                     "required": ["cues"],
                     "additionalProperties": False,
                 },
             ),
-            music_set.run,
+            music_update.run,
         ),
-        "brief_set": (
+        "brief_update": (
             Tool(
-                "brief_set",
-                "Store the director's brief: the story and the ordered moments chosen for the "
-                "film. Validates and stores it only when valid; returns the version or the "
-                "errors.",
+                "brief_update",
+                "Add moments to the director's brief and/or set its story. Omit from to append "
+                "moments; pass from to replace from that moment onward. Returns progress; done "
+                "validates the whole brief.",
                 {
                     "type": "object",
-                    "properties": {"brief": BRIEF},
-                    "required": ["brief"],
+                    "properties": {
+                        "story": {"type": "string"},
+                        "moments": {"type": "array", "items": MOMENT},
+                        "from": FROM,
+                    },
                     "additionalProperties": False,
                 },
             ),
-            brief_set.run,
+            brief_update.run,
+        ),
+        "done": (
+            Tool(
+                "done",
+                "Finish the work: validates and stores the complete result. On errors, fix them "
+                "and call done again. Pass a short summary of the result.",
+                {
+                    "type": "object",
+                    "properties": {"summary": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            ),
+            done.run,
         ),
     }
     return {name: all_specs[name] for name in names if name in all_specs}
