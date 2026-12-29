@@ -11,6 +11,7 @@ from src.harness import policies, session
 from src.harness.tools import brief_update, registry
 from src.harness.tools.context import make as make_tool_context
 from src.integrations.ai import messages as ai_messages
+from src.jobs import timing
 from src.movie import preparation
 from src.prompts.harness import directing
 
@@ -18,6 +19,7 @@ log = logging.getLogger("harness.director")
 
 
 def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int) -> None:
+    timing.start(conn, montage_id, "material")
     order = preparation.load(conn, montage_id)
     policy = policies.get(level, len(order.shots))
     built = harness_context.build(conn, montage_id, policy, order)
@@ -40,6 +42,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
     )
     brief = tools_context.brief
     assert brief is not None
+    timing.finish(conn, montage_id, "material")
     _journal(conn, montage_id, summary, brief)
     log.info("montage %s directed: %s moments", montage_id, len(brief["moments"]))
 

@@ -368,12 +368,12 @@ def _validate(
         for group, members in by_group.items():
             if len(members) > 1:
                 issues.append(f"duplicate group {group} is used by {', '.join(sorted(members))}")
+    total = timeline_length(shots)
     if final:
         required = set(montage.settings.get("requiredItemIds") or [])
         used = set(used_items)
         for item_id in required - used:
             issues.append(f"required item {item_id} is missing")
-        total = timeline_length(shots)
         target = float(montage.settings.get("targetSeconds") or 0)
         if target > 0:
             allowance = max(TARGET_ALLOWANCE_MIN, target * TARGET_ALLOWANCE)
@@ -1331,6 +1331,7 @@ if __name__ == "__main__":
         }
     ]
     _validate([*base, *cue], music_montage, items, {"sm": song}, settings)
+    _validate([*base, *cue], music_montage, items, {"sm": song}, settings, final=False)
     try:
         _validate([*base, *cue], montage, items, {"sm": song}, settings)
     except RuntimeError as exc:

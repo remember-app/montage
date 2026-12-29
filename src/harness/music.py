@@ -11,6 +11,7 @@ from src.harness import policies, session
 from src.harness.tools import music_update, registry
 from src.harness.tools.context import make as make_tool_context
 from src.integrations.ai import messages as ai_messages
+from src.jobs import timing
 from src.movie import preparation
 from src.prompts.harness import music as prompt
 
@@ -18,6 +19,7 @@ log = logging.getLogger("harness.music")
 
 
 def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int) -> None:
+    timing.start(conn, montage_id, "music")
     order = preparation.load(conn, montage_id)
     policy = policies.get(level, len(order.shots))
     built = harness_context.build(conn, montage_id, policy, order)
@@ -28,6 +30,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         _journal(
             conn, montage_id, "No songs were chosen for this movie, so the soundtrack is empty.", []
         )
+        timing.finish(conn, montage_id, "music")
         log.info("montage %s music: no songs to place", montage_id)
         return
     tools_context = make_tool_context(conn, montage_id, job_id, policy, built.order, role="music")
@@ -50,6 +53,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         finish_hint="When the music plan is complete, call done with a short summary. If done "
         "returns errors, fix them and call done again.",
     )
+    timing.finish(conn, montage_id, "music")
     cues = list(tools_context.music_draft)
     _journal(
         conn,

@@ -10,6 +10,7 @@ from src.harness import policies, session
 from src.harness.tools import plan_update, registry
 from src.harness.tools.context import make as make_tool_context
 from src.integrations.ai import messages as ai_messages
+from src.jobs import timing
 from src.movie import preparation
 from src.prompts.harness import editing as prompt
 
@@ -17,6 +18,7 @@ log = logging.getLogger("harness.editing")
 
 
 def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int) -> None:
+    timing.start(conn, montage_id, "storyboard")
     order = preparation.load(conn, montage_id)
     policy = policies.get(level, len(order.shots))
     brief = _brief(conn, montage_id)
@@ -39,6 +41,7 @@ def run(conn: psycopg.Connection, montage_id: uuid.UUID, level: str, job_id: int
         finish_hint="When the edit plan is complete, call done with a short summary. If done "
         "returns errors, fix them and call done again.",
     )
+    timing.finish(conn, montage_id, "storyboard")
     log.info(
         "montage %s edited by the agent: %d shots",
         montage_id,

@@ -8,6 +8,7 @@ from src.harness import director
 from src.harness import editing as editor_agent
 from src.harness import music as music_agent
 from src.integrations import charges, storage
+from src.jobs import timing
 from src.movie import advance, editor, notify, preparation, rhythm, speech
 
 log = logging.getLogger("jobs.montage")
@@ -172,16 +173,20 @@ def _journal(conn: psycopg.Connection, ref: uuid.UUID, settings: dict, resolved:
 
 
 def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int) -> None:
-    row = conn.execute("select status, manifest from montages where id = %s", (ref,)).fetchone()
+    row = conn.execute(
+        "select status, manifest, created_at from montages where id = %s", (ref,)
+    ).fetchone()
     if row is None:
         log.info("montage %s is gone, nothing to assemble", ref)
         return
-    status, manifest = row
+    status, manifest, created_at = row
     if status == "done":
         charges.settle(conn, job_id)
         log.info("montage %s is ready already, nothing to assemble", ref)
         return
     manifest = manifest or {}
+    if not manifest.get("brief"):
+        timing.begin_analysis(conn, ref, created_at)
     settings = manifest.get("preparationConfig") or {}
     advance_settings = advance.resolve(settings.get("advanceSettings"))
     _journal(conn, ref, settings, advance_settings)
@@ -214,6 +219,7 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
         commands = [*shots, *cues]
         if not commands:
             raise RuntimeError("montage has no editing plan")
+        timing.start(conn, ref, "render")
         try:
             if not editing.get("speech"):
                 commands = speech.apply(conn, ref, commands, advance_settings)
@@ -226,6 +232,7 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None, job_id: int
             if changed:
                 continue
             raise
+        timing.finish(conn, ref, "render")
         break
 
     charges.settle(conn, job_id)
