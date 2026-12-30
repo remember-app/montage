@@ -50,7 +50,7 @@ def s3_secret_access_key() -> str:
 
 
 def sweep_interval_seconds() -> int:
-    return positive("SWEEP_INTERVAL_SECONDS", 3600)
+    return positive("SWEEP_INTERVAL_SECONDS", 300)
 
 
 def worker_concurrency() -> int:
@@ -68,7 +68,7 @@ def encoder_threads() -> int:
 
 
 def upload_stale_seconds() -> int:
-    return positive("UPLOAD_STALE_SECONDS", 24 * 3600)
+    return positive("UPLOAD_STALE_SECONDS", 2 * 3600)
 
 
 def duplicate_stale_seconds() -> int:
