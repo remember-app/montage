@@ -247,7 +247,13 @@ def _camera(info: dict) -> dict | None:
     }
 
 
-def _original_meta(info: dict, kind: str, current: dict, fallback_at: str | None) -> dict:
+def _original_meta(
+    info: dict,
+    kind: str,
+    current: dict,
+    fallback_at: str | None,
+    fill_at: bool = True,
+) -> dict:
     meta = dict(current)
     captured = _time(fallback_at) or _time(info.get("captured_at"))
     updates = {
@@ -257,9 +263,10 @@ def _original_meta(info: dict, kind: str, current: dict, fallback_at: str | None
             else None
         ),
         "duration": info.get("duration") if kind != "photo" else None,
-        "at": captured.isoformat() if captured is not None else None,
         "camera": _camera(info),
     }
+    if fill_at:
+        updates["at"] = captured.isoformat() if captured is not None else None
     for key, value in updates.items():
         if meta.get(key) is None and value is not None:
             meta[key] = value
@@ -347,7 +354,11 @@ def run(conn: psycopg.Connection, ref: uuid.UUID, level: str | None = None) -> N
         derivatives = _files(original, work, media_id, kind)
         middle = work / "preview-middle.jpg"
         perceptual_hash = perceptual.hash_of(middle) if middle.exists() else None
-        meta = _original_meta(info, kind, current_meta or {}, device_at)
+        # Дата съёмки кадра памяти задана при загрузке и не меняется задним числом:
+        # от неё зависят порядок в галерее и курсор дозагрузки.
+        meta = _original_meta(
+            info, kind, current_meta or {}, device_at, fill_at=owner_kind != "item"
+        )
 
         for derivative in derivatives:
             key = storage.media_key(str(derivative.id), derivative.format)
