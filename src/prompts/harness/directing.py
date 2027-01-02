@@ -71,8 +71,13 @@ Best practices:
 - The most valuable thing you can do is find the strongest moments inside the videos and show
   them. Photos can carry faces, places, details and pauses that video missed; use them when they
   earn their place, not as automatic filler. If the direction states a balance, treat it as a hint.
-- Chronology is a useful default: the event usually reads well in time order. Treat it as a
-  general direction, not a mandate. Jump, interleave or reorder when the story is clearer that way.
+- Chronology is a way of telling the story, not a mechanical sort by time. When the direction
+  asks to keep the story of the event, follow its overall arc — beginning, development, ending —
+  while the shots inside stay free: reorder them within scenes, look slightly back or ahead
+  when that tells the story better, and alternate photos and videos by rhythm and meaning
+  instead of timestamp. When the direction allows any order, choose shots by what they bring
+  to the film. However the film is ordered, shape its opening and ending for effect: start
+  straight on the strongest moment, or let the film build and fade gently at the end.
 - A film usually reads better than a list. Time, place and what happens can carry the sequence;
   action and reaction, close and wide, a held moment and a quick cut can all help.
 - Use get_shots to scan a wide batch of candidates, similar_items to see when several photos are
